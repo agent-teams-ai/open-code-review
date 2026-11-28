@@ -33,6 +33,15 @@ const (
 	ToolResult       = "submit_result"
 )
 
+// sideParameter lets a read name the revision it wants. Both sides are the same
+// authorized path at two pinned commits, so naming a side cannot widen scope; it
+// only chooses which candidate revision the evidence is about.
+var sideParameter = map[string]any{
+	"type":        "string",
+	"enum":        []string{"new", "old"},
+	"description": "Revision to read: new is the candidate head (default), old is the candidate base.",
+}
+
 // ToolDefs returns the investigation tool set. Definitions are static so the
 // model cannot be handed a tool the executor would not dispatch. submit_result is
 // part of it: an investigation that finishes early must be able to close without
@@ -44,13 +53,14 @@ func ToolDefs() []llm.ToolDef {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        ToolFileRead,
-				Description: "Read an authorized source file at the bound revision. Returns STATUS, then numbered lines.",
+				Description: "Read an authorized source file at a bound revision. Returns STATUS, then numbered lines.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"file_path":  map[string]any{"type": "string"},
 						"start_line": map[string]any{"type": "integer"},
 						"end_line":   map[string]any{"type": "integer"},
+						"side":       sideParameter,
 					},
 					"required": []string{"file_path"},
 				},
@@ -66,6 +76,7 @@ func ToolDefs() []llm.ToolDef {
 					"properties": map[string]any{
 						"query_name":     map[string]any{"type": "string"},
 						"case_sensitive": map[string]any{"type": "boolean"},
+						"side":           sideParameter,
 					},
 					"required": []string{"query_name"},
 				},
@@ -83,6 +94,7 @@ func ToolDefs() []llm.ToolDef {
 						"case_sensitive":  map[string]any{"type": "boolean"},
 						"use_perl_regexp": map[string]any{"type": "boolean"},
 						"file_patterns":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"side":            sideParameter,
 					},
 					"required": []string{"search_text"},
 				},
@@ -217,6 +229,11 @@ type Executor struct {
 	lastObservation string
 	calls           int
 	closed          bool
+	// finalSubmitted and finalRejected record the fate of the final submission
+	// attempt, which the loop itself does not report: a rejected submission ends
+	// the run indistinguishable from a run that never submitted.
+	finalSubmitted bool
+	finalRejected  bool
 }
 
 func newExecutor(identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
@@ -303,6 +320,17 @@ func (e *Executor) source(ctx context.Context, name string, args map[string]any)
 // gate validates a model-supplied argument set against the authorized inventory
 // before dispatch. Unknown or out-of-scope paths never reach a provider.
 func (e *Executor) gate(name string, args map[string]any) (map[string]any, Status) {
+	// The side selects a pinned revision, never a wider scope: an unknown side is
+	// rejected and old without a base cannot resolve to any source at all.
+	if raw, supplied := args["side"]; supplied {
+		side, _ := raw.(string)
+		if side != "new" && side != "old" {
+			return nil, StatusFailed
+		}
+		if side == "old" && e.identity.Base == "" {
+			return nil, StatusFailed
+		}
+	}
 	switch name {
 	case ToolFileRead:
 		path, _ := args["file_path"].(string)
@@ -310,22 +338,41 @@ func (e *Executor) gate(name string, args map[string]any) (map[string]any, Statu
 		if !ok {
 			return nil, status
 		}
+		// The provider receives the path that was checked, not the string the
+		// model sent: checking one spelling and reading another is exactly the
+		// gap a scoped reader must not have.
+		norm, err := normalizePath(path)
+		if err != nil {
+			return nil, StatusUnauthorized
+		}
+		args["file_path"] = norm
 		return args, StatusComplete
 	case ToolFileReadDiff:
 		raw, _ := args["path_array"].([]any)
 		if len(raw) == 0 {
 			return nil, StatusFailed
 		}
+		normalized := make([]any, 0, len(raw))
 		for _, item := range raw {
 			path, _ := item.(string)
 			status, ok := e.inventory.Allows(path)
 			if !ok {
 				return nil, status
 			}
+			norm, err := normalizePath(path)
+			if err != nil {
+				return nil, StatusUnauthorized
+			}
+			normalized = append(normalized, norm)
 		}
+		args["path_array"] = normalized
 		return args, StatusComplete
 	case ToolCodeSearch:
 		raw, _ := args["file_patterns"].([]any)
+		if len(raw) == 0 {
+			return args, StatusComplete
+		}
+		normalized := make([]any, 0, len(raw))
 		for _, item := range raw {
 			pattern, _ := item.(string)
 			pattern = strings.TrimSpace(pattern)
@@ -339,7 +386,13 @@ func (e *Executor) gate(name string, args map[string]any) (map[string]any, Statu
 			if !ok {
 				return nil, status
 			}
+			norm, err := normalizePath(strings.TrimSuffix(pattern, "/"))
+			if err != nil {
+				return nil, StatusUnauthorized
+			}
+			normalized = append(normalized, norm)
 		}
+		args["file_patterns"] = normalized
 		return args, StatusComplete
 	default:
 		return args, StatusComplete
@@ -350,6 +403,8 @@ func scopeMessage(status Status, name string) string {
 	switch status {
 	case StatusExcluded:
 		return name + ": the requested path is tracked but excluded from this investigation (secret-like name, provider directory, or an explicitly excluded source). No content was read."
+	case StatusFailed:
+		return name + ": the request is not well-formed (side must be new or old, and old requires a bound base revision). No content was read."
 	default:
 		return name + ": the requested path is outside the authorized inventory for this candidate. No content was read, and this is not evidence that the file does not exist."
 	}
@@ -380,15 +435,23 @@ func (e *Executor) observe(ctx context.Context, args map[string]any, out string)
 	if err != nil {
 		return ""
 	}
+	side, commit := "new", e.head
+	if stringArg(args, "side") == "old" {
+		if e.identity.Base == "" {
+			return ""
+		}
+		side, commit = "old", e.identity.Base
+	}
+	key := side + "\x00" + norm
 	e.mu.Lock()
-	revision, cached := e.revisions[norm]
+	revision, cached := e.revisions[key]
 	e.mu.Unlock()
 	if !cached {
-		if revision, err = blobSHA(ctx, e.identity.Repository, e.head, norm); err != nil {
+		if revision, err = blobSHA(ctx, e.identity.Repository, commit, norm); err != nil {
 			return ""
 		}
 		e.mu.Lock()
-		e.revisions[norm] = revision
+		e.revisions[key] = revision
 		e.mu.Unlock()
 	}
 	start, end := 1, 0
@@ -402,7 +465,7 @@ func (e *Executor) observe(ctx context.Context, args map[string]any, out string)
 	if end == 0 || end < shown {
 		end = shown
 	}
-	obs := e.obs.Record(norm, revision, start, end, out)
+	obs := e.obs.RecordAt(side, norm, revision, start, end, out)
 	e.mu.Lock()
 	e.lastObservation = obs.ID
 	e.mu.Unlock()
@@ -466,12 +529,24 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 func (e *Executor) submitResult(args map[string]any) llmloop.ToolOutcome {
 	summary := stringArg(args, "summary")
 	if strings.TrimSpace(summary) == "" {
+		e.mu.Lock()
+		e.finalRejected = true
+		e.mu.Unlock()
 		return llmloop.ToolOutcome{Content: Admit(StatusRejected, "summary is empty")}
 	}
 	e.mu.Lock()
 	e.closed = true
+	e.finalSubmitted = true
 	e.mu.Unlock()
 	return llmloop.ToolOutcome{Action: llmloop.Complete, Content: Admit(StatusComplete, summary)}
+}
+
+// finalSubmissionRejected reports whether the last final-submission attempt was
+// refused, including the case where a valid one followed it.
+func (e *Executor) finalSubmissionRejected() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.finalRejected && !e.finalSubmitted
 }
 
 func stringArg(args map[string]any, key string) string {

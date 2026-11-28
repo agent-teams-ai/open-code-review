@@ -43,6 +43,10 @@ type Finding struct {
 	CandidateID   string `json:"candidate_id"`
 	RequirementID string `json:"requirement_id"`
 	Path          string `json:"path"`
+	// Side is the revision side the cited evidence was read from: new (head) or
+	// old (base). A base-side finding is legitimate evidence about the change,
+	// but it must never be re-read as head-side applicability.
+	Side          string `json:"side"`
 	Revision      string `json:"revision"`
 	ObservationID string `json:"observation_id"`
 	EvidenceSHA   string `json:"evidence_sha256"`
@@ -97,10 +101,14 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 			ErrInvalidEvidence, draft.StartLine, draft.EndLine, observation.StartLine, observation.EndLine)
 	}
 
+	if observation.Side == "old" && ident.Base == "" {
+		return Finding{}, fmt.Errorf("%w: base-side evidence cited but the candidate has no base", ErrStaleSource)
+	}
+
 	id := findingID(ident.Digest, draft.RequirementID, norm, observation)
 	return Finding{
 		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest,
-		RequirementID: draft.RequirementID, Path: norm, Revision: observation.Revision,
+		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side, Revision: observation.Revision,
 		ObservationID: observation.ID, EvidenceSHA: observation.ContentSHA,
 		StartLine: draft.StartLine, EndLine: draft.EndLine, Claim: strings.TrimSpace(draft.Claim),
 		RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
@@ -111,22 +119,42 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 // observed evidence — not from the claim text, so a reworded duplicate of the
 // same evidence is still the same finding identity.
 func findingID(candidateID, requirementID, path string, obs Observation) string {
-	return "find-" + shortHash(candidateID, requirementID, path, obs.Revision, obs.ContentSHA)
+	return "find-" + shortHash(candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA)
 }
 
 // CheckFresh verifies a stored finding against the current repository state. This
 // is what stops an accepted result from being reused after the source moved: the
 // path still exists, but its object id no longer matches the cited revision.
 func CheckFresh(f Finding, ident Identity, current map[string]string) error {
+	return CheckApplicable(f, ident, current, nil)
+}
+
+// CheckApplicable verifies a finding against the revision map for the side it
+// claims. Head-side findings are checked against head only; a base-side finding
+// needs the base map and is rejected without it, so base evidence cannot be
+// silently rebound to head by passing the head tree.
+func CheckApplicable(f Finding, ident Identity, head, base map[string]string) error {
 	if f.CandidateID != ident.Digest {
 		return fmt.Errorf("%w: finding cites %s, candidate is %s", ErrStaleCandidate, f.CandidateID, ident.Digest)
 	}
+	current := head
+	where := "the current head"
+	switch f.Side {
+	case "", "new":
+	case "old":
+		if base == nil {
+			return fmt.Errorf("%w: base-side finding for %q cannot be checked without the base revision", ErrStaleSource, f.Path)
+		}
+		current, where = base, "the candidate base"
+	default:
+		return fmt.Errorf("%w: unknown evidence side %q", ErrStaleSource, f.Side)
+	}
 	sha, ok := current[f.Path]
 	if !ok {
-		return fmt.Errorf("%w: %q is not tracked at the current head", ErrStaleSource, f.Path)
+		return fmt.Errorf("%w: %q is not tracked at %s", ErrStaleSource, f.Path, where)
 	}
 	if sha != f.Revision {
-		return fmt.Errorf("%w: %q is %s, finding cites %s", ErrStaleSource, f.Path, sha, f.Revision)
+		return fmt.Errorf("%w: %q is %s at %s, finding cites %s", ErrStaleSource, f.Path, sha, where, f.Revision)
 	}
 	return nil
 }

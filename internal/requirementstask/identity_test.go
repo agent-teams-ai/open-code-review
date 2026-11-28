@@ -169,7 +169,7 @@ func TestG3RecomputedFindingUnderNewRevisionGetsANewIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec2 := newExecutor(ident2, inv2, buildRegistry(Request{}, ident2, inv2), NewObservationLog(), f.store, []Requirement{{ID: "r1"}})
+	exec2 := newExecutor(ident2, inv2, registryFor(t, ident2, inv2), NewObservationLog(), f.store, []Requirement{{ID: "r1"}})
 	outcome := exec2.Execute(ctx, "requirements", Call("c", ToolFileRead, map[string]any{"file_path": "src/app.go"}), nil, "")
 	obs2, ok := exec2.obs.Get(observationIDFrom(t, outcome.Content))
 	if !ok {

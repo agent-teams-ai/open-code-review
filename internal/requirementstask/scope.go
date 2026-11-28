@@ -59,20 +59,43 @@ type Inventory struct {
 	excluded []string
 }
 
-// BuildInventory resolves the authorized file set against the revision's tracked
+// BuildInventory resolves the authorized file set against one revision's tracked
 // file list. Every requested path must exist at that revision: accepting a path
 // that does not exist would make the scope claim wider than the repository.
 func BuildInventory(ctx context.Context, repoDir, revision string, authorized []string) (*Inventory, error) {
+	return buildInventory(ctx, repoDir, revision, "", authorized)
+}
+
+// BuildInventoryAt resolves the authorized file set over both candidate
+// revisions. A path is authorized if it is tracked at the head or at the base,
+// because a deleted file still carries base-side evidence, while reading it at a
+// revision that does not hold it stays a missing source at that side. The hard
+// exclusion complement is taken over the union, so no path outside the
+// authorized set is readable from either revision.
+func BuildInventoryAt(ctx context.Context, repoDir, base, head string, authorized []string) (*Inventory, error) {
+	return buildInventory(ctx, repoDir, head, base, authorized)
+}
+
+func buildInventory(ctx context.Context, repoDir, head, base string, authorized []string) (*Inventory, error) {
 	if len(authorized) == 0 {
 		return nil, fmt.Errorf("requirements: authorized inventory is empty")
 	}
-	tracked, err := listTrackedFiles(ctx, repoDir, revision)
+	headTracked, err := listTrackedFiles(ctx, repoDir, head)
 	if err != nil {
 		return nil, err
 	}
-	trackedSet := make(map[string]bool, len(tracked))
-	for _, name := range tracked {
+	trackedSet := make(map[string]bool, len(headTracked))
+	for _, name := range headTracked {
 		trackedSet[name] = true
+	}
+	var baseTracked []string
+	if base != "" {
+		if baseTracked, err = listTrackedFiles(ctx, repoDir, base); err != nil {
+			return nil, err
+		}
+		for _, name := range baseTracked {
+			trackedSet[name] = true
+		}
 	}
 
 	files := make(map[string]bool, len(authorized))
@@ -82,19 +105,28 @@ func BuildInventory(ctx context.Context, repoDir, revision string, authorized []
 			return nil, err
 		}
 		if !trackedSet[norm] {
-			return nil, fmt.Errorf("requirements: authorized path %q is not tracked at %s", norm, revision)
+			return nil, fmt.Errorf("requirements: authorized path %q is not tracked at %s", norm, head)
 		}
 		files[norm] = true
 	}
 
-	excluded := make([]string, 0, len(tracked))
-	for _, name := range tracked {
+	// The complement is taken over every tracked path of every bound revision, so
+	// the exclusion mechanism covers base-side reads as tightly as head-side ones.
+	// The same union is the repository the inventory is compared against: a base
+	// path that has since been deleted or renamed is still a file this run cannot
+	// search, so an empty search is narrower than the repository even when every
+	// head-tracked file is authorized.
+	known := make([]string, 0, len(trackedSet))
+	excluded := make([]string, 0, len(trackedSet))
+	for name := range trackedSet {
+		known = append(known, name)
 		if !files[name] {
 			excluded = append(excluded, name)
 		}
 	}
+	sort.Strings(known)
 	sort.Strings(excluded)
-	return &Inventory{repoDir: repoDir, files: files, tracked: tracked, excluded: excluded}, nil
+	return &Inventory{repoDir: repoDir, files: files, tracked: known, excluded: excluded}, nil
 }
 
 // InstallExclusions reuses the managed hard-exclusion mechanism instead of

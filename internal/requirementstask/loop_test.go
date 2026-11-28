@@ -291,7 +291,9 @@ func TestG5BudgetClientRefusesBeyondTheCeiling(t *testing.T) {
 	inner := NewScriptedTransport(func(int, llm.ChatRequest) (*llm.ChatResponse, error) {
 		return ToolCallResponse(), nil
 	})
-	client := &budgetClient{inner: inner, max: 2}
+	// One of the admitted requests is reserved for the final submission, so two
+	// investigation requests are admitted out of a ceiling of three.
+	client := &budgetClient{inner: inner, max: 3}
 	for i := 0; i < 2; i++ {
 		if _, err := client.CompletionsWithCtx(context.Background(), llm.ChatRequest{}); err != nil {
 			t.Fatalf("request %d within budget failed: %v", i+1, err)
@@ -299,10 +301,18 @@ func TestG5BudgetClientRefusesBeyondTheCeiling(t *testing.T) {
 	}
 	_, err := client.CompletionsWithCtx(context.Background(), llm.ChatRequest{})
 	if !errors.Is(err, ErrRequestBudgetExceeded) {
-		t.Fatalf("third request: err = %v, want ErrRequestBudgetExceeded", err)
+		t.Fatalf("third investigation request: err = %v, want ErrRequestBudgetExceeded", err)
 	}
 	if inner.StepCount() != 2 {
 		t.Fatalf("the refused request still reached the provider: transport served %d", inner.StepCount())
+	}
+	// The reserved slot still accepts the final submission.
+	final := llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}}
+	if _, err := client.CompletionsWithCtx(context.Background(), final); err != nil {
+		t.Fatalf("reserved final slot was refused: %v", err)
+	}
+	if inner.StepCount() != 3 {
+		t.Fatalf("transport served %d, want 3", inner.StepCount())
 	}
 }
 

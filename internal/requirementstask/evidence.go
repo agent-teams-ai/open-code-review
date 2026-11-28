@@ -16,7 +16,11 @@ import (
 // the source was read, and citing a window that was never shown would let a
 // submission reference bytes the investigation did not see.
 type Observation struct {
-	ID         string `json:"id"`
+	ID string `json:"id"`
+	// Side names the revision the window came from: "new" is the candidate head,
+	// "old" is the candidate base. It is part of the observation identity so a
+	// base-side window can never be cited as head-side evidence.
+	Side       string `json:"side"`
 	Path       string `json:"path"`
 	Revision   string `json:"revision"`
 	StartLine  int    `json:"start_line"`
@@ -37,18 +41,27 @@ func NewObservationLog() *ObservationLog {
 	return &ObservationLog{byID: make(map[string]Observation)}
 }
 
-// Record stores a returned source window and returns its identity. The id is
-// derived from content and revision, not from a counter alone, so the same window
-// observed twice is one observation and a changed file cannot inherit the old id.
+// Record stores a returned head-side source window.
 func (l *ObservationLog) Record(path, revision string, startLine, endLine int, content string) Observation {
+	return l.RecordAt("new", path, revision, startLine, endLine, content)
+}
+
+// RecordAt stores a returned source window and returns its identity. The id is
+// derived from content, revision and side, not from a counter alone, so the same
+// window observed twice is one observation and a changed file cannot inherit the
+// old id.
+func (l *ObservationLog) RecordAt(side, path, revision string, startLine, endLine int, content string) Observation {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.byID == nil {
 		l.byID = make(map[string]Observation)
 	}
+	if side == "" {
+		side = "new"
+	}
 	sum := sha256.Sum256([]byte(content))
 	obs := Observation{
-		Path: path, Revision: revision, StartLine: startLine, EndLine: endLine,
+		Side: side, Path: path, Revision: revision, StartLine: startLine, EndLine: endLine,
 		ContentSHA: "sha256:" + hex.EncodeToString(sum[:]), Bytes: len(content),
 	}
 	obs.ID = observationID(obs)
@@ -58,7 +71,7 @@ func (l *ObservationLog) Record(path, revision string, startLine, endLine int, c
 }
 
 func observationID(obs Observation) string {
-	raw := strings.Join([]string{obs.Path, obs.Revision, fmt.Sprint(obs.StartLine), fmt.Sprint(obs.EndLine), obs.ContentSHA}, "\x00")
+	raw := strings.Join([]string{obs.Side, obs.Path, obs.Revision, fmt.Sprint(obs.StartLine), fmt.Sprint(obs.EndLine), obs.ContentSHA}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return "obs-" + hex.EncodeToString(sum[:8])
 }

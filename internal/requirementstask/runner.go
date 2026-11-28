@@ -19,6 +19,41 @@ import (
 // SchemaVersion identifies the spike's result document.
 const SchemaVersion = "ocr.requirements-spike/v1"
 
+// defaultMaxContextTokens is the loop's own context window, used when a caller
+// does not pin a smaller one. Only tests lower it, to reach compression.
+const defaultMaxContextTokens = 200000
+
+// Result status values. They answer "was the investigation allowed to finish",
+// while StopCause answers "what stopped it"; the two are kept separate so a
+// budget stop can never be read as a completed assessment.
+const (
+	ResultStatusCompleted = "completed"
+	ResultStatusPartial   = "partial"
+	ResultStatusFailed    = "failed"
+	ResultStatusCancelled = "cancelled"
+)
+
+// Stop causes. Every run ends with exactly one of them, and every one is a
+// distinct fact about the run rather than a single "not completed" bucket.
+const (
+	// StopCauseCompleted means the loop finished inside its budget.
+	StopCauseCompleted = "completed"
+	// StopCausePartial means investigation ended for a reason that is neither a
+	// declared budget nor a specific failure.
+	StopCausePartial = "partial"
+	// StopCauseBudgetExhausted means the aggregate request budget stopped the run.
+	StopCauseBudgetExhausted = "budget_exhausted"
+	// StopCauseCancelled means the caller's context was cancelled.
+	StopCauseCancelled = "cancelled"
+	// StopCauseExecutionFailed means the loop, the store or compression failed.
+	StopCauseExecutionFailed = "execution_failed"
+	// StopCauseInvalidSubmission means no usable final submission was produced.
+	StopCauseInvalidSubmission = "invalid_submission"
+	// StopCauseMissingEvidence means the run ended without any observed source,
+	// so no requirement could be supported by evidence.
+	StopCauseMissingEvidence = "missing_evidence"
+)
+
 // ErrRequestBudgetExceeded is returned when an outbound model request would
 // exceed the run's admitted total. It is enforced at the client boundary, so it
 // covers investigation rounds, compression and the final submission alike.
@@ -31,29 +66,32 @@ type Request struct {
 	Head            string
 	Requirements    []Requirement
 	AuthorizedFiles []string
-	// Diffs is the candidate diff text per path. The diff provider is built from
-	// this map after filtering to authorized paths, so a diff outside the
-	// inventory is never constructible rather than merely filtered later.
-	Diffs map[string]string
 	// MaxRequests is the total admitted model requests, final submission
 	// included. It must be at least 2: one investigation round plus finalization.
 	MaxRequests int
-	Store       *FindingStore
-	Client      llm.LLMClient
-	Model       string
-	Session     *session.SessionHistory
+	// MaxContextTokens overrides the loop's context window. Zero keeps the
+	// native default. There is no caller-supplied diff text: diffs are derived
+	// from the pinned commits by BuildDiffs.
+	MaxContextTokens int
+	Store            *FindingStore
+	Client           llm.LLMClient
+	Model            string
+	Session          *session.SessionHistory
 }
 
 // Result is the run's outcome. Status separates a completed investigation from a
-// partial one that stopped on the request budget with accepted findings intact.
+// partial one that stopped on the request budget with accepted findings intact;
+// StopCause names the single fact that ended it.
 type Result struct {
 	SchemaVersion   string              `json:"schema_version"`
 	Status          string              `json:"status"`
+	StopCause       string              `json:"stop_cause"`
 	Identity        Identity            `json:"candidate"`
 	Requirements    []RequirementStatus `json:"requirements"`
 	Findings        []Finding           `json:"findings"`
 	Rejected        []string            `json:"rejected,omitempty"`
 	Requests        int                 `json:"requests"`
+	RequestAttempts int                 `json:"request_attempts"`
 	MaxRequests     int                 `json:"max_requests"`
 	StopReason      string              `json:"stop_reason"`
 	BudgetExhausted bool                `json:"budget_exhausted"`
@@ -86,21 +124,33 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	inventory, err := BuildInventory(ctx, req.RepoDir, identity.Head, req.AuthorizedFiles)
+	inventory, err := BuildInventoryAt(ctx, req.RepoDir, identity.Base, identity.Head, req.AuthorizedFiles)
+	if err != nil {
+		return Result{}, err
+	}
+	diffs, err := BuildDiffs(ctx, identity, inventory)
+	if err != nil {
+		return Result{}, err
+	}
+	registry, err := buildRegistry(identity, inventory, diffs)
 	if err != nil {
 		return Result{}, err
 	}
 
-	registry := buildRegistry(req, identity, inventory)
 	obs := NewObservationLog()
 	executor := newExecutor(identity, inventory, registry, obs, req.Store, requirements)
 	client := &budgetClient{inner: req.Client, max: req.MaxRequests}
+
+	maxContextTokens := req.MaxContextTokens
+	if maxContextTokens <= 0 {
+		maxContextTokens = defaultMaxContextTokens
+	}
 
 	task := llmloop.Task{
 		ToolDefs:             ToolDefs(),
 		ExecuteTool:          executor.Execute,
 		MaxRounds:            req.MaxRequests - 1,
-		MaxContextTokens:     200000,
+		MaxContextTokens:     maxContextTokens,
 		MaxCompletionTokens:  2048,
 		EmptyResponseMessage: "Every response must call one of the provided tools. Read authorized source, then record findings, then submit the result.",
 		Compression: llmloop.CompressionPolicy{
@@ -128,16 +178,23 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	runner := llmloop.NewRunner(deps, task)
 
 	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests), "requirements")
+	// Join the loop's native background work before freezing anything the result
+	// reports. The unmanaged loop schedules compression asynchronously at the
+	// soft threshold, and that goroutine can still be inside an admitted model
+	// request when Run returns; without this join the request count and the
+	// finding set would describe a run that had not finished.
+	runner.WaitBackground()
 
 	result := Result{
-		SchemaVersion: SchemaVersion,
-		Identity:      identity,
-		MaxRequests:   req.MaxRequests,
-		Requests:      client.Used(),
-		ToolCalls:     executor.callCount(),
-		Observations:  obs.Len(),
-		Requirements:  executor.requirementStatuses(),
-		Rejected:      executor.rejectedReasons(),
+		SchemaVersion:   SchemaVersion,
+		Identity:        identity,
+		MaxRequests:     req.MaxRequests,
+		Requests:        client.Used(),
+		RequestAttempts: client.Attempts(),
+		ToolCalls:       executor.callCount(),
+		Observations:    obs.Len(),
+		Requirements:    executor.requirementStatuses(),
+		Rejected:        executor.rejectedReasons(),
 	}
 	findings, listErr := req.Store.List()
 	if listErr != nil {
@@ -148,92 +205,220 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if runErr != nil {
 		result.Errors = append(result.Errors, runErr.Error())
 	}
-	switch {
-	case runErr != nil:
-		result.Status = "failed"
-	case runResult.Completed && runResult.StopReason == llmloop.StopNone:
-		result.Status = "completed"
-	case runResult.Completed:
-		// The final submission was delivered, but only after the investigation
-		// budget was spent, so coverage is bounded by the budget: the outcome is
-		// partial even though the model closed the task.
-		result.Status = "partial"
-		result.BudgetExhausted = true
-		for i := range result.Requirements {
-			if !result.Requirements[i].Resolved {
-				result.Requirements[i].Reason = "not established before the request budget was spent"
-			}
-		}
+
+	result.StopCause = classifyStop(ctx, runErr, runResult, client, executor, obs.Len())
+	result.BudgetExhausted = result.StopCause == StopCauseBudgetExhausted
+	switch result.StopCause {
+	case StopCauseCompleted:
+		result.Status = ResultStatusCompleted
+	case StopCauseCancelled:
+		result.Status = ResultStatusCancelled
+	case StopCauseExecutionFailed:
+		result.Status = ResultStatusFailed
 	default:
-		result.Status = "partial"
-		result.BudgetExhausted = runResult.StopReason == llmloop.StopMaxRounds || runResult.StopReason == llmloop.StopTokenBudget
+		result.Status = ResultStatusPartial
+	}
+	if result.StopCause != StopCauseCompleted {
 		for i := range result.Requirements {
 			if !result.Requirements[i].Resolved {
-				result.Requirements[i].Reason = "not established before the request budget was spent"
+				result.Requirements[i].Reason = unresolvedReason(result.StopCause)
 			}
 		}
 	}
 	return result, runErr
 }
 
-// buildRegistry assembles the existing native providers over one pinned
-// revision, installs the authorized scope as hard exclusions, then freezes.
+// unresolvedReason states why an unresolved requirement stayed unresolved
+// without implying the candidate failed it.
+func unresolvedReason(cause string) string {
+	switch cause {
+	case StopCauseBudgetExhausted:
+		return "not established before the request budget was spent"
+	case StopCauseCancelled:
+		return "not established: the investigation was cancelled"
+	case StopCauseMissingEvidence:
+		return "not established: no authorized source could be observed"
+	default:
+		return "not established before the investigation ended"
+	}
+}
+
+// classifyStop maps the loop's outcome and this run's own counters onto exactly
+// one stop cause. The order matters: a refusal by the admission counter is a
+// budget stop even when the loop reports it as a compression stop, and a
+// cancelled context is cancellation rather than an execution error.
+func classifyStop(ctx context.Context, runErr error, runResult llmloop.RunResult, client *budgetClient, executor *Executor, observations int) string {
+	switch {
+	case runErr != nil && errors.Is(runErr, ErrRequestBudgetExceeded):
+		return StopCauseBudgetExhausted
+	case runErr != nil && ctx.Err() != nil:
+		return StopCauseCancelled
+	case runErr != nil:
+		return StopCauseExecutionFailed
+	case ctx.Err() != nil:
+		return StopCauseCancelled
+	case runResult.Completed && runResult.StopReason == llmloop.StopNone:
+		if observations == 0 {
+			// A submission that was produced without ever observing source is
+			// not a completed assessment: nothing backs it.
+			return StopCauseMissingEvidence
+		}
+		return StopCauseCompleted
+	case runResult.Completed:
+		return StopCauseBudgetExhausted
+	}
+	if executor.finalSubmissionRejected() {
+		// A submission that reached the loop and was refused is an invalid
+		// submission, not a budget stop: the failure is in what was submitted,
+		// and it would be refused with a larger budget too.
+		return StopCauseInvalidSubmission
+	}
+	switch runResult.StopReason {
+	case llmloop.StopMaxRounds, llmloop.StopTokenBudget:
+		return StopCauseBudgetExhausted
+	case llmloop.StopCompression:
+		if client.RefusedDuringCompression() {
+			// Compression was refused only because the aggregate budget was
+			// spent, which is a budget stop, not a compression fault.
+			return StopCauseBudgetExhausted
+		}
+		return StopCauseExecutionFailed
+	case llmloop.StopEmptyRounds:
+		return StopCauseInvalidSubmission
+	}
+	return StopCausePartial
+}
+
+// buildRegistry assembles the existing native providers over both pinned
+// revisions, installs the authorized scope as hard exclusions, then freezes.
+//
+// Both comparison sides carry the exclusion configuration: SetManagedContextExclusions
+// configures a CodeAccess's new and old readers, so an old-side read is filtered
+// by the same predicate as a new-side read instead of by a second implementation.
 // Order matters: SetManagedContextExclusions panics on a frozen registry by
 // design, and the freeze is what makes the scope immutable for the run.
-func buildRegistry(req Request, identity Identity, inventory *Inventory) *tool.Registry {
-	reader := &tool.FileReader{RepoDir: identity.Repository, Mode: tool.ModeCommit, Ref: identity.Head}
-	diffMap := make(map[string]string, len(req.Diffs))
-	for path, text := range req.Diffs {
+func buildRegistry(ident Identity, inventory *Inventory, diffs map[string]string) (*tool.Registry, error) {
+	newReader := tool.FileReader{RepoDir: ident.Repository, Mode: tool.ModeCommit, Ref: ident.Head}
+	oldReader := tool.FileReader{RepoDir: ident.Repository, Mode: tool.ModeEmpty}
+	if ident.Base != "" {
+		oldReader.Mode, oldReader.Ref = tool.ModeCommit, ident.Base
+	}
+	access, err := tool.NewComparisonCodeAccess(newReader, oldReader)
+	if err != nil {
+		return nil, fmt.Errorf("requirements: build two-sided source access: %w", err)
+	}
+
+	diffMap := make(map[string]string, len(diffs))
+	for path, text := range diffs {
 		if status, ok := inventory.Allows(path); ok && status == StatusComplete {
 			diffMap[path] = text
 		}
 	}
+
 	registry := tool.NewRegistry()
-	registry.Register(tool.NewFileRead(reader))
-	registry.Register(tool.NewFileFind(reader))
-	registry.Register(tool.NewCodeSearch(reader))
+	fileRead := tool.NewFileRead(&newReader)
+	fileRead.Access = access
+	fileFind := tool.NewFileFind(&newReader)
+	fileFind.Access = access
+	codeSearch := tool.NewCodeSearch(&newReader)
+	codeSearch.Access = access
+	registry.Register(fileRead)
+	registry.Register(fileFind)
+	registry.Register(codeSearch)
 	registry.Register(tool.NewFileReadDiff(tool.NewDiffMap(diffMap)))
 	inventory.InstallExclusions(registry)
 	registry.Freeze()
-	return registry
+	return registry, nil
 }
 
 // budgetClient is the single authoritative request-admission counter. It counts
 // every outbound request — investigation, compression and final submission — and
-// refuses the first one past the ceiling instead of relying on MaxRounds, which
-// bounds only the investigation loop.
+// refuses the first one past the ceiling before the transport is reached, instead
+// of relying on MaxRounds, which bounds only the investigation loop.
 type budgetClient struct {
 	inner llm.LLMClient
 	max   int
 	mu    sync.Mutex
 	used  int
+	tries int
 	kinds []string
+	// refusals records the kind of every refused attempt, which is how the run
+	// can tell "compression could not run because the budget was spent" from
+	// "compression itself failed".
+	refusals []string
 }
 
 func (c *budgetClient) CompletionsWithCtx(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+	kind := requestKind(req)
 	c.mu.Lock()
-	c.used++
-	n := c.used
-	c.kinds = append(c.kinds, requestKind(req))
-	c.mu.Unlock()
-	if n > c.max {
-		return nil, fmt.Errorf("%w: request %d exceeds the admitted total %d", ErrRequestBudgetExceeded, n, c.max)
+	c.tries++
+	// The final submission keeps a slot of its own: investigation, tool-follow-up
+	// and compression requests can never spend the last admitted request, so
+	// running out of budget degrades to a partial assessment instead of an
+	// assessment with no submission at all.
+	limit := c.max
+	if kind != "final_submission" {
+		limit = max(1, c.max-1)
 	}
+	if c.used >= limit {
+		c.refusals = append(c.refusals, kind)
+		// The attempt number is read under the lock: reading it after the unlock
+		// races with another goroutine's increment.
+		attempt := c.tries
+		c.mu.Unlock()
+		// The refusal wraps the native token-budget sentinel as well: the loop
+		// already knows how to stop on a spent budget and hand over to its grace
+		// round, which is exactly the stop this is. Reporting it as a plain error
+		// would turn an exhausted budget into an execution failure.
+		return nil, fmt.Errorf("%w: %w: request %d exceeds the admitted total %d", ErrRequestBudgetExceeded, llm.ErrTokenBudget, attempt, limit)
+	}
+	c.used++
+	c.kinds = append(c.kinds, kind)
+	c.mu.Unlock()
 	return c.inner.CompletionsWithCtx(ctx, req)
 }
 
+// Used returns the number of requests admitted to the transport. A refused
+// attempt is not a dispatched request, so this can never exceed the ceiling.
 func (c *budgetClient) Used() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.used
 }
 
-// Kinds returns the classified request sequence, which is how the tests show that
-// no auxiliary inference happened silently.
+// Attempts returns every attempt, admitted or refused.
+func (c *budgetClient) Attempts() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tries
+}
+
+// RefusedDuringCompression reports whether the budget refused a compression
+// request at least once.
+func (c *budgetClient) RefusedDuringCompression() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, kind := range c.refusals {
+		if kind == "compression" {
+			return true
+		}
+	}
+	return false
+}
+
+// Kinds returns the classified admitted request sequence, which is how the tests
+// show that no auxiliary inference happened silently.
 func (c *budgetClient) Kinds() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.kinds...)
+}
+
+// Refusals returns the classified refused attempts.
+func (c *budgetClient) Refusals() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.refusals...)
 }
 
 // requestKind labels a request by the prompt that identifies it. It is derived

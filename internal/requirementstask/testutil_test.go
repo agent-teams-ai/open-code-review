@@ -14,6 +14,7 @@ import (
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/llmloop"
 	"github.com/alibaba/open-code-review/internal/session"
+	"github.com/alibaba/open-code-review/internal/tool"
 )
 
 // isolateHome redirects the session writer away from the developer's real home so
@@ -105,10 +106,21 @@ func newFixture(t *testing.T, files map[string]string, authorized []string) *fix
 	if err != nil {
 		t.Fatalf("finding store: %v", err)
 	}
-	registry := buildRegistry(Request{}, ident, inv)
+	registry := registryFor(t, ident, inv)
 	obs := NewObservationLog()
 	exec := newExecutor(ident, inv, registry, obs, store, []Requirement{{ID: "r1", Text: "first"}, {ID: "r2", Text: "second"}})
 	return &fixture{repo: repo, head: head, ident: ident, inv: inv, exec: exec, store: store, obs: obs}
+}
+
+// registryFor builds the native provider registry for a fixture, failing the test
+// rather than returning a partially configured scope.
+func registryFor(t *testing.T, ident Identity, inv *Inventory) *tool.Registry {
+	t.Helper()
+	registry, err := buildRegistry(ident, inv, nil)
+	if err != nil {
+		t.Fatalf("build registry: %v", err)
+	}
+	return registry
 }
 
 // call runs one tool through the executor and returns its admitted content.
