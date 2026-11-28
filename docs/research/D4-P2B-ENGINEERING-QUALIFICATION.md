@@ -16,7 +16,10 @@ This report covers the P2b commits on top of that history.
 | `5b653cb` | nine native end-to-end cases over the external `quota-service` fixture |
 
 The fixture, frozen task, oracle and receipts live in
-`agent-teams-ai/task-verification` (`d4/`), not here.
+`agent-teams-ai/task-verification` at commit
+`475fb8572ab9a4e73943aa90e142ef7dd937ea84` on `exp/d4-requirements-investigator`,
+under `d4/`, not here. Fixture candidates: S1 `805d737a`, S2 `408c7357`, S3
+`0e1a76cd`, S7 `5521aa72` (base `edca0d56`, S7 base `89272386`).
 
 ## 2. Capability map (audit of P1/P2a before changing anything)
 
