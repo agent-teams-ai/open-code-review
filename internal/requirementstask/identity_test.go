@@ -29,10 +29,10 @@ func observedDraft(t *testing.T, f *fixture) FindingDraft {
 	}
 }
 
-func requirementsSet(ids ...string) map[string]bool {
-	out := make(map[string]bool, len(ids))
+func requirementsSet(ids ...string) map[string]Requirement {
+	out := make(map[string]Requirement, len(ids))
 	for _, id := range ids {
-		out[id] = true
+		out[id] = Requirement{ID: id, Text: "requirement " + id, Kind: KindMandatory, Source: SourceOwnerStated}
 	}
 	return out
 }

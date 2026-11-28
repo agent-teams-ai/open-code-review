@@ -129,8 +129,14 @@ func ToolDefs() []llm.ToolDef {
 						"start_line":     map[string]any{"type": "integer"},
 						"end_line":       map[string]any{"type": "integer"},
 						"claim":          map[string]any{"type": "string"},
+						"claim_kind": map[string]any{
+							"type": "string",
+							"enum": []string{ClaimSatisfaction, ClaimViolation},
+							"description": "satisfaction when the observed source supports the requirement, " +
+								"violation when it demonstrates the requirement is not met.",
+						},
 					},
-					"required": []string{"requirement_id", "path", "observation_id", "start_line", "end_line", "claim"},
+					"required": []string{"requirement_id", "path", "observation_id", "start_line", "end_line", "claim", "claim_kind"},
 				},
 			},
 		},
@@ -149,6 +155,19 @@ func ResultToolDef() llm.ToolDef {
 				"type": "object",
 				"properties": map[string]any{
 					"summary": map[string]any{"type": "string"},
+					"insufficient": map[string]any{
+						"type": "array",
+						"description": "Requirements you examined but could not establish from authorized source, " +
+							"with the reason. Omit a requirement entirely rather than listing it here if you never examined it.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"requirement_id": map[string]any{"type": "string"},
+								"reason":         map[string]any{"type": "string"},
+							},
+							"required": []string{"requirement_id", "reason"},
+						},
+					},
 				},
 				"required": []string{"summary"},
 			},
@@ -234,15 +253,33 @@ type Executor struct {
 	// the run indistinguishable from a run that never submitted.
 	finalSubmitted bool
 	finalRejected  bool
+
+	// specs is the caller's requirement metadata, kept so validation can refuse a
+	// violation of an optional or ambiguous obligation.
+	specs map[string]Requirement
+	// insufficient records the requirements the submission declared it could not
+	// establish, with the reason. This is what separates "insufficient evidence"
+	// from "never examined".
+	insufficient map[string]string
+	// Coverage counters.
+	searches  []string
+	truncated int
+	refusals  int
 }
 
 func newExecutor(identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
 	e := &Executor{
 		identity: identity, inventory: inv, registry: reg, obs: obs, store: store, head: identity.Head,
-		reqs: make(map[string]*RequirementStatus, len(reqs)), revisions: make(map[string]string),
+		reqs:      make(map[string]*RequirementStatus, len(reqs)),
+		specs:     make(map[string]Requirement, len(reqs)),
+		revisions: make(map[string]string), insufficient: make(map[string]string),
 	}
 	for _, req := range reqs {
-		e.reqs[req.ID] = &RequirementStatus{ID: req.ID}
+		e.specs[req.ID] = req
+		e.reqs[req.ID] = &RequirementStatus{
+			ID: req.ID, Text: req.Text, Kind: req.Kind, Source: req.Source,
+			ClauseOf: req.ClauseOf, Ambiguity: req.Ambiguous,
+		}
 		e.order = append(e.order, req.ID)
 	}
 	return e
@@ -285,7 +322,11 @@ func (e *Executor) provider(name string) (tool.Provider, bool) {
 func (e *Executor) source(ctx context.Context, name string, args map[string]any) string {
 	prepared, status := e.gate(name, args)
 	if status != StatusComplete {
+		e.noteRefusal()
 		return Admit(status, scopeMessage(status, name))
+	}
+	if name == ToolCodeSearch {
+		e.noteSearch(stringArg(prepared, "search_text"))
 	}
 	provider, ok := e.provider(name)
 	if !ok {
@@ -306,6 +347,9 @@ func (e *Executor) source(ctx context.Context, name string, args map[string]any)
 	if name == ToolCodeSearch && isNoMatch(out) && e.inventory.Narrower() {
 		out += fmt.Sprintf("\nNote: only %d of the tracked files were in scope, so no match here does not establish absence elsewhere in the repository.\n",
 			len(e.inventory.Files()))
+	}
+	if len("STATUS: complete\n")+len(out) > MaxToolResultBytes {
+		e.noteTruncated()
 	}
 	if name == ToolFileRead {
 		if id := e.observe(ctx, prepared, out); id != "" {
@@ -495,12 +539,15 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 		StartLine:     intArg(args, "start_line"),
 		EndLine:       intArg(args, "end_line"),
 		Claim:         stringArg(args, "claim"),
+		ClaimKind:     stringArg(args, "claim_kind"),
 	}
-	known := make(map[string]bool, len(e.reqs))
-	for id := range e.reqs {
-		known[id] = true
+	e.mu.Lock()
+	specs := make(map[string]Requirement, len(e.specs))
+	for id, spec := range e.specs {
+		specs[id] = spec
 	}
-	finding, err := Validate(draft, e.identity, e.inventory, e.obs, known)
+	e.mu.Unlock()
+	finding, err := Validate(draft, e.identity, e.inventory, e.obs, specs)
 	if err != nil {
 		e.mu.Lock()
 		e.rejected = append(e.rejected, err.Error())
@@ -514,15 +561,11 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
 	}
 	e.mu.Lock()
-	status := e.reqs[finding.RequirementID]
-	if err := status.resolve(finding.ID); err != nil {
-		e.mu.Unlock()
-		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
-	}
+	e.reqs[finding.RequirementID].assess(finding)
 	e.mu.Unlock()
 
-	body := "admitted finding " + finding.ID + " for requirement " + finding.RequirementID + " on " + finding.Path +
-		fmt.Sprintf(" (lines %d-%d, source %s)", finding.StartLine, finding.EndLine, finding.Revision)
+	body := "admitted " + finding.ClaimKind + " finding " + finding.ID + " for requirement " + finding.RequirementID +
+		" on " + finding.Path + fmt.Sprintf(" (lines %d-%d, source %s)", finding.StartLine, finding.EndLine, finding.Revision)
 	return llmloop.ToolOutcome{Content: Admit(StatusComplete, body)}
 }
 
@@ -534,11 +577,85 @@ func (e *Executor) submitResult(args map[string]any) llmloop.ToolOutcome {
 		e.mu.Unlock()
 		return llmloop.ToolOutcome{Content: Admit(StatusRejected, "summary is empty")}
 	}
+	declared := map[string]string{}
+	if raw, ok := args["insufficient"].([]any); ok {
+		for _, item := range raw {
+			entry, _ := item.(map[string]any)
+			id := stringArg(entry, "requirement_id")
+			reason := strings.TrimSpace(stringArg(entry, "reason"))
+			if id == "" || reason == "" {
+				e.mu.Lock()
+				e.finalRejected = true
+				e.mu.Unlock()
+				return llmloop.ToolOutcome{Content: Admit(StatusRejected, "every insufficient entry needs a requirement_id and a reason")}
+			}
+			e.mu.Lock()
+			spec, known := e.specs[id]
+			e.mu.Unlock()
+			if !known {
+				e.mu.Lock()
+				e.finalRejected = true
+				e.mu.Unlock()
+				return llmloop.ToolOutcome{Content: Admit(StatusRejected, "unknown requirement "+id)}
+			}
+			if spec.Kind == KindOptional {
+				e.mu.Lock()
+				e.finalRejected = true
+				e.mu.Unlock()
+				return llmloop.ToolOutcome{Content: Admit(StatusRejected, id+" is an optional improvement and needs no sufficiency declaration")}
+			}
+			declared[id] = reason
+		}
+	}
 	e.mu.Lock()
+	for id, reason := range declared {
+		e.insufficient[id] = reason
+	}
 	e.closed = true
 	e.finalSubmitted = true
 	e.mu.Unlock()
 	return llmloop.ToolOutcome{Action: llmloop.Complete, Content: Admit(StatusComplete, summary)}
+}
+
+// noteRefusal counts a tool request that never reached a provider because it was
+// outside the authorized scope. It is coverage, not a finding.
+func (e *Executor) noteRefusal() {
+	e.mu.Lock()
+	e.refusals++
+	e.mu.Unlock()
+}
+
+func (e *Executor) noteSearch(pattern string) {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return
+	}
+	e.mu.Lock()
+	e.searches = append(e.searches, pattern)
+	e.mu.Unlock()
+}
+
+func (e *Executor) noteTruncated() {
+	e.mu.Lock()
+	e.truncated++
+	e.mu.Unlock()
+}
+
+// coverageCounts reports what the investigation attempted, so the result can
+// distinguish "searched and found nothing" from "never looked".
+func (e *Executor) coverageCounts() (searches []string, truncated, refusals int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.searches...), e.truncated, e.refusals
+}
+
+// finalize derives one status per requirement. It runs after the background work
+// is joined and before any status is reported, so no reader sees a half-settled
+// requirement.
+func (e *Executor) finalize() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	finalizeStatuses(e.order, e.reqs, e.insufficient)
 }
 
 // finalSubmissionRejected reports whether the last final-submission attempt was

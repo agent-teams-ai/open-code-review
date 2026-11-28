@@ -148,9 +148,10 @@ func TestConcurrentFindingAcceptance(t *testing.T) {
 	if obs.Len() != files {
 		t.Fatalf("observations=%d", obs.Len())
 	}
+	exec.finalize()
 	for _, status := range exec.requirementStatuses() {
-		if !status.Resolved {
-			t.Fatalf("requirement %s unresolved after concurrent acceptance", status.ID)
+		if status.Status != StatusSupported {
+			t.Fatalf("requirement %s status %q after concurrent acceptance", status.ID, status.Status)
 		}
 	}
 }

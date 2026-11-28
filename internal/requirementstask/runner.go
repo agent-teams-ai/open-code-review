@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/llmloop"
@@ -61,9 +62,13 @@ var ErrRequestBudgetExceeded = errors.New("requirements: request budget exhauste
 
 // Request is one offline investigation.
 type Request struct {
-	RepoDir         string
-	Base            string
-	Head            string
+	RepoDir string
+	Base    string
+	Head    string
+	// OwnerText is the owner's task description as supplied. When it is set its
+	// digest is frozen into the result, so a requirement can be traced to the text
+	// it came from rather than to the candidate it was applied to.
+	OwnerText       string
 	Requirements    []Requirement
 	AuthorizedFiles []string
 	// MaxRequests is the total admitted model requests, final submission
@@ -83,10 +88,15 @@ type Request struct {
 // partial one that stopped on the request budget with accepted findings intact;
 // StopCause names the single fact that ended it.
 type Result struct {
-	SchemaVersion   string              `json:"schema_version"`
-	Status          string              `json:"status"`
-	StopCause       string              `json:"stop_cause"`
-	Identity        Identity            `json:"candidate"`
+	SchemaVersion string   `json:"schema_version"`
+	Status        string   `json:"status"`
+	StopCause     string   `json:"stop_cause"`
+	Identity      Identity `json:"candidate"`
+	// Intent is the frozen interpretation the run started with, and Coverage is
+	// what it actually attempted.
+	Intent          IntentRecord        `json:"intent"`
+	Coverage        Coverage            `json:"coverage"`
+	Decision        string              `json:"decision"`
 	Requirements    []RequirementStatus `json:"requirements"`
 	Findings        []Finding           `json:"findings"`
 	Rejected        []string            `json:"rejected,omitempty"`
@@ -118,6 +128,14 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	requirements := sortRequirements(req.Requirements)
 	if len(requirements) == 0 {
 		return Result{}, fmt.Errorf("requirements: no requirements to investigate")
+	}
+
+	// The interpretation is frozen before the candidate is resolved and before any
+	// source is read: a candidate may not define or widen its own acceptance
+	// criteria during the investigation.
+	intent, err := freezeIntent(req.OwnerText, requirements, time.Now())
+	if err != nil {
+		return Result{}, err
 	}
 
 	identity, err := ResolveIdentity(ctx, req.RepoDir, req.Base, req.Head)
@@ -185,9 +203,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	// finding set would describe a run that had not finished.
 	runner.WaitBackground()
 
+	executor.finalize()
 	result := Result{
-		SchemaVersion:   SchemaVersion,
+		SchemaVersion:   SchemaVersionV2,
 		Identity:        identity,
+		Intent:          intent,
 		MaxRequests:     req.MaxRequests,
 		Requests:        client.Used(),
 		RequestAttempts: client.Attempts(),
@@ -220,11 +240,19 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	if result.StopCause != StopCauseCompleted {
 		for i := range result.Requirements {
-			if !result.Requirements[i].Resolved {
+			if result.Requirements[i].Status == StatusUnassessed && result.Requirements[i].Reason == "" {
 				result.Requirements[i].Reason = unresolvedReason(result.StopCause)
 			}
 		}
 	}
+	searches, truncated, refusals := executor.coverageCounts()
+	result.Coverage = Coverage{
+		TrackedFiles: inventory.TrackedCount(), AuthorizedFiles: len(inventory.Files()),
+		ExcludedFiles: inventory.ExcludedCount(), Reads: obs.Len(), Searches: len(searches),
+		Patterns: searches, Truncated: truncated, Refused: refusals,
+		NarrowerThanRepository: inventory.Narrower(),
+	}
+	result.Decision = decisionText(result.Requirements, result.StopCause)
 	return result, runErr
 }
 
@@ -238,6 +266,10 @@ func unresolvedReason(cause string) string {
 		return "not established: the investigation was cancelled"
 	case StopCauseMissingEvidence:
 		return "not established: no authorized source could be observed"
+	case StopCauseExecutionFailed:
+		return "not established: the investigation failed"
+	case StopCauseInvalidSubmission:
+		return "not established: no usable final submission"
 	default:
 		return "not established before the investigation ended"
 	}
@@ -450,6 +482,8 @@ func (e *Executor) requirementStatuses() []RequirementStatus {
 	for _, id := range e.order {
 		status := *e.reqs[id]
 		status.Rejected = append([]string(nil), status.Rejected...)
+		status.Findings = append([]string(nil), status.Findings...)
+		status.Clauses = append([]string(nil), status.Clauses...)
 		out = append(out, status)
 	}
 	return out
@@ -475,7 +509,24 @@ func initialMessages(identity Identity, inventory *Inventory, requirements []Req
 	sb.WriteString(fmt.Sprintf("\nRequests available (final submission included): %d. One request is always reserved for the final submission.\n", maxRequests))
 	sb.WriteString("\nRequirements:\n")
 	for _, req := range requirements {
-		sb.WriteString(fmt.Sprintf("  [%s] %s\n", req.ID, req.Text))
+		annotations := make([]string, 0, 3)
+		if req.ClauseOf != "" {
+			annotations = append(annotations, "clause of "+req.ClauseOf)
+		}
+		if req.Kind == KindOptional {
+			annotations = append(annotations, "optional: advice, never a violation")
+		}
+		if req.Source == SourcePreservedContract {
+			annotations = append(annotations, "accepted base behaviour that must be preserved")
+		}
+		if req.Ambiguous != "" {
+			annotations = append(annotations, "ambiguous: "+req.Ambiguous)
+		}
+		suffix := ""
+		if len(annotations) > 0 {
+			suffix = " (" + strings.Join(annotations, "; ") + ")"
+		}
+		sb.WriteString(fmt.Sprintf("  [%s] %s%s\n", req.ID, req.Text, suffix))
 	}
 	return []llm.Message{
 		llm.NewTextMessage("system", systemPrompt),

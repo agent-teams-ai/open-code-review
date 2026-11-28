@@ -34,6 +34,13 @@ var (
 	// ErrUnknownRequirement means the finding names a requirement the run does not
 	// track.
 	ErrUnknownRequirement = errors.New("requirements: unknown requirement")
+	// ErrOptionalViolation means a violation was claimed for an optional item,
+	// which is advice and not an obligation.
+	ErrOptionalViolation = errors.New("requirements: an optional improvement cannot be violated")
+	// ErrAmbiguousViolation means a violation was claimed for a requirement whose
+	// interpretation the owner left open. The honest result is ambiguity, not a
+	// verdict on one reading.
+	ErrAmbiguousViolation = errors.New("requirements: an ambiguous requirement cannot be confirmed violated")
 )
 
 // Finding is one accepted, durably stored conclusion about one requirement.
@@ -53,7 +60,10 @@ type Finding struct {
 	StartLine     int    `json:"start_line"`
 	EndLine       int    `json:"end_line"`
 	Claim         string `json:"claim"`
-	RecordedAt    string `json:"recorded_at"`
+	// ClaimKind is satisfaction or violation. Keeping it explicit is what lets a
+	// result say "this clause is violated" rather than "this clause has a note".
+	ClaimKind  string `json:"claim_kind"`
+	RecordedAt string `json:"recorded_at"`
 }
 
 // FindingDraft is the unvalidated submission shape. A model produces this; only
@@ -66,14 +76,34 @@ type FindingDraft struct {
 	StartLine     int
 	EndLine       int
 	Claim         string
+	ClaimKind     string
 }
 
 // Validate binds a draft to the run's candidate, inventory and observations. It
 // fails closed: an ambiguous or mismatched identity is rejected rather than
 // coerced into the nearest plausible value.
-func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]bool) (Finding, error) {
-	if !reqs[draft.RequirementID] {
+func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]Requirement) (Finding, error) {
+	spec, ok := reqs[draft.RequirementID]
+	if !ok {
 		return Finding{}, fmt.Errorf("%w: %q", ErrUnknownRequirement, draft.RequirementID)
+	}
+	kind := draft.ClaimKind
+	if kind == "" {
+		// A v1 submission has no claim kind. Its finding was a resolution, so it
+		// reads as a satisfaction rather than being rejected outright.
+		kind = ClaimSatisfaction
+	}
+	switch kind {
+	case ClaimSatisfaction:
+	case ClaimViolation:
+		if spec.Kind == KindOptional {
+			return Finding{}, fmt.Errorf("%w: %s is optional", ErrOptionalViolation, draft.RequirementID)
+		}
+		if spec.Ambiguous != "" {
+			return Finding{}, fmt.Errorf("%w: %s is ambiguous", ErrAmbiguousViolation, draft.RequirementID)
+		}
+	default:
+		return Finding{}, fmt.Errorf("requirements: unknown claim kind %q", draft.ClaimKind)
 	}
 	if strings.TrimSpace(draft.Claim) == "" {
 		return Finding{}, fmt.Errorf("requirements: claim is empty")
@@ -105,21 +135,21 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 		return Finding{}, fmt.Errorf("%w: base-side evidence cited but the candidate has no base", ErrStaleSource)
 	}
 
-	id := findingID(ident.Digest, draft.RequirementID, norm, observation)
+	id := findingID(ident.Digest, draft.RequirementID, norm, observation, kind)
 	return Finding{
 		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest,
 		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side, Revision: observation.Revision,
 		ObservationID: observation.ID, EvidenceSHA: observation.ContentSHA,
 		StartLine: draft.StartLine, EndLine: draft.EndLine, Claim: strings.TrimSpace(draft.Claim),
-		RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		ClaimKind: kind, RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}, nil
 }
 
 // findingID is derived from the candidate, the requirement, the path and the
 // observed evidence — not from the claim text, so a reworded duplicate of the
 // same evidence is still the same finding identity.
-func findingID(candidateID, requirementID, path string, obs Observation) string {
-	return "find-" + shortHash(candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA)
+func findingID(candidateID, requirementID, path string, obs Observation, claimKind string) string {
+	return "find-" + shortHash(candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA, claimKind)
 }
 
 // CheckFresh verifies a stored finding against the current repository state. This

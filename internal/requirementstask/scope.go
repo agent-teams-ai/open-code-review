@@ -149,6 +149,12 @@ func (inv *Inventory) Files() []string {
 	return out
 }
 
+// TrackedCount reports how many paths exist across the bound revisions.
+func (inv *Inventory) TrackedCount() int { return len(inv.tracked) }
+
+// ExcludedCount reports how many tracked paths the run may not read.
+func (inv *Inventory) ExcludedCount() int { return len(inv.excluded) }
+
 // Narrower reports whether the authorized set is a strict subset of the tracked
 // set. Callers use it to avoid reading an empty search result as proof that a
 // string is absent from the repository.

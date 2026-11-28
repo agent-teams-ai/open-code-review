@@ -58,30 +58,66 @@ func candidateDigest(id Identity) string {
 // Requirement is one obligation the investigation must answer. The identity is
 // supplied by the caller, never inferred from prose, so findings and unresolved
 // obligations refer to the same set of names.
+//
+// A requirement may be a clause of another requirement (ClauseOf), which is how
+// one composite obligation reports a confirmed violation on one clause while
+// another clause stays unresolved.
 type Requirement struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
+	// Kind is mandatory (default) or optional. An optional requirement is advice:
+	// it can never be reported as a violation.
+	Kind string `json:"kind,omitempty"`
+	// Source records where the obligation came from: the owner's text, accepted
+	// base behaviour, or a recorded implication of an owner requirement.
+	Source string `json:"source,omitempty"`
+	// Provenance is required when Source is preserved_contract or implied.
+	Provenance string `json:"provenance,omitempty"`
+	// ClauseOf names the requirement this row is a clause of.
+	ClauseOf string `json:"clause_of,omitempty"`
+	// Ambiguous records a material ambiguity the owner left open. Such a
+	// requirement is reported as ambiguous, never as a violation.
+	Ambiguous string `json:"ambiguity,omitempty"`
 }
 
 // RequirementStatus reports what the run established for one requirement.
 type RequirementStatus struct {
-	ID       string   `json:"id"`
+	ID       string `json:"id"`
+	Text     string `json:"text,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Source   string `json:"source,omitempty"`
+	ClauseOf string `json:"clause_of,omitempty"`
+	// Status is one of supported_satisfaction, confirmed_violation,
+	// insufficient_evidence, unassessed, ambiguous or optional_improvement.
+	Status string `json:"status"`
+	// Resolved is the v1 field, kept so an older reader still understands the
+	// document. It is true only for a supported satisfaction.
 	Resolved bool     `json:"resolved"`
 	Finding  string   `json:"finding,omitempty"`
+	Findings []string `json:"findings,omitempty"`
+	// Reason explains an unresolved status: what blocked an answer.
 	Reason   string   `json:"reason,omitempty"`
 	Rejected []string `json:"rejected,omitempty"`
+	// Ambiguity mirrors the requirement's open question.
+	Ambiguity string   `json:"ambiguity,omitempty"`
+	Clauses   []string `json:"clauses,omitempty"`
+
+	// violation is derived from the accepted findings and never serialized.
+	violation bool `json:"-"`
 }
 
-// resolve marks the requirement satisfied by findingID. Duplicate resolution is
-// refused rather than merged: two accepted findings for one obligation would make
-// the durable record ambiguous.
-func (r *RequirementStatus) resolve(findingID string) error {
-	if r.Resolved {
-		return fmt.Errorf("requirement %s is already resolved by %s", r.ID, r.Finding)
+// assess records an accepted finding against the requirement. Several findings
+// may accumulate on one requirement: evidence for a clause can be partial, and a
+// satisfaction and a violation of the same obligation are different facts that
+// must both survive into the result.
+func (r *RequirementStatus) assess(f Finding) {
+	if r.Finding == "" {
+		r.Finding = f.ID
 	}
-	r.Resolved = true
-	r.Finding = findingID
-	return nil
+	r.Findings = append(r.Findings, f.ID)
+	if f.ClaimKind == ClaimViolation {
+		r.violation = true
+	}
 }
 
 // sortRequirements normalizes caller order so a run's output does not depend on
