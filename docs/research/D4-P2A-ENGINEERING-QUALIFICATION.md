@@ -30,7 +30,7 @@ preservation of the full P2b objective in the handoff.
 | P1 branch | `research/d4-p1-native-requirements-spike` |
 | P1 worktree | `D:/Project/_d4p1/p1`, clean, unmodified by this phase |
 | P2a worktree | `D:/Project/_d4p1/p2a`, branch `research/d4-p2a-source-lifecycle-scale`, based exactly on `c38a6be` |
-| P2a commit | `TBD_P2A_SHA` |
+| P2a commit | `d6a9e6dc205f18f0a6dbddc4cf85339b2a0f738d` |
 | Dependency delta vs base | none (`go.mod`, `go.sum` unchanged) |
 | Shared-source delta vs base | `cmd/opencodereview/root.go` +1 line (P1's command registration); `internal/llmloop`, `internal/behaviortask`, `internal/tool` untouched |
 | M2 research PR #2 | `OPEN`, draft, head `996cdcb002f898a5b73ce8f9ce7931e6299b14e4` — unchanged |
