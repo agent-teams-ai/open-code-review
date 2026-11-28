@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 alibaba/open-code-review Contributors
+
+package requirementstask
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/alibaba/open-code-review/internal/llm"
+	"github.com/alibaba/open-code-review/internal/llmloop"
+	"github.com/alibaba/open-code-review/internal/session"
+	"github.com/alibaba/open-code-review/internal/tool"
+)
+
+// MaxToolResultBytes bounds one model-visible tool result. It covers the status
+// line, the body and any truncation marker: the limit applies to the whole
+// admitted string, so a caller can enforce it by measuring what the loop receives.
+const MaxToolResultBytes = 8192
+
+// Tool names. The four source tools are the existing native providers; the two
+// submission tools belong to this task.
+const (
+	ToolFileRead     = "file_read"
+	ToolFileFind     = "file_find"
+	ToolCodeSearch   = "code_search"
+	ToolFileReadDiff = "file_read_diff"
+	ToolFinding      = "submit_finding"
+	ToolResult       = "submit_result"
+)
+
+// ToolDefs returns the investigation tool set. Definitions are static so the
+// model cannot be handed a tool the executor would not dispatch. submit_result is
+// part of it: an investigation that finishes early must be able to close without
+// spending the reserved final request, exactly as the existing behavior task
+// exposes its submission tool in the main round.
+func ToolDefs() []llm.ToolDef {
+	return []llm.ToolDef{
+		{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        ToolFileRead,
+				Description: "Read an authorized source file at the bound revision. Returns STATUS, then numbered lines.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"file_path":  map[string]any{"type": "string"},
+						"start_line": map[string]any{"type": "integer"},
+						"end_line":   map[string]any{"type": "integer"},
+					},
+					"required": []string{"file_path"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        ToolFileFind,
+				Description: "Find files by name inside the authorized inventory.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query_name":     map[string]any{"type": "string"},
+						"case_sensitive": map[string]any{"type": "boolean"},
+					},
+					"required": []string{"query_name"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        ToolCodeSearch,
+				Description: "Search text inside the authorized inventory. An empty result is not proof of absence.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"search_text":     map[string]any{"type": "string"},
+						"case_sensitive":  map[string]any{"type": "boolean"},
+						"use_perl_regexp": map[string]any{"type": "boolean"},
+						"file_patterns":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+					"required": []string{"search_text"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        ToolFileReadDiff,
+				Description: "Read the candidate diff for authorized paths.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path_array": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+					"required": []string{"path_array"},
+				},
+			},
+		},
+		ResultToolDef(),
+		{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        ToolFinding,
+				Description: "Record one requirement decision backed by an observation_id returned by a source tool.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"requirement_id": map[string]any{"type": "string"},
+						"path":           map[string]any{"type": "string"},
+						"observation_id": map[string]any{"type": "string"},
+						"start_line":     map[string]any{"type": "integer"},
+						"end_line":       map[string]any{"type": "integer"},
+						"claim":          map[string]any{"type": "string"},
+					},
+					"required": []string{"requirement_id", "path", "observation_id", "start_line", "end_line", "claim"},
+				},
+			},
+		},
+	}
+}
+
+// ResultToolDef is the only tool available in the final submission request, so a
+// spent investigation budget cannot be used to open new source reads.
+func ResultToolDef() llm.ToolDef {
+	return llm.ToolDef{
+		Type: "function",
+		Function: llm.FunctionDef{
+			Name:        ToolResult,
+			Description: "Declare the investigation finished and summarize what was established.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"summary": map[string]any{"type": "string"},
+				},
+				"required": []string{"summary"},
+			},
+		},
+	}
+}
+
+// Admit renders one model-visible tool result under the byte limit. The status
+// line is always first, so truncation, exclusion and absence are distinguishable
+// by a machine reader even when the body itself was cut.
+func Admit(status Status, body string) string {
+	return admit(status, body, MaxToolResultBytes)
+}
+
+func admit(status Status, body string, limit int) string {
+	header := "STATUS: " + string(status) + "\n"
+	if len(header)+len(body) <= limit {
+		return header + body
+	}
+	// Truncation is itself a status change, so the header is recomputed and the
+	// marker length is solved for rather than guessed.
+	truncatedHeader := "STATUS: " + string(StatusTruncated) + "\n"
+	cut := limit - len(truncatedHeader) - 160
+	if cut < 0 {
+		cut = 0
+	}
+	marker := ""
+	for i := 0; i < 3; i++ {
+		if cut > len(body) {
+			cut = len(body)
+		}
+		cut = runeBoundary(body, cut)
+		omitted := len(body) - cut
+		marker = fmt.Sprintf("\n[TRUNCATED: %d bytes omitted at the %d-byte tool-result limit. The omitted text was not shown and is not evidence of absence.]\n",
+			omitted, limit)
+		if len(truncatedHeader)+cut+len(marker) <= limit {
+			break
+		}
+		cut -= len(truncatedHeader) + cut + len(marker) - limit
+		if cut < 0 {
+			cut = 0
+		}
+	}
+	if cut > len(body) {
+		cut = len(body)
+	}
+	return truncatedHeader + body[:cut] + marker
+}
+
+// runeBoundary backs a byte cut up to a UTF-8 rune start so a multibyte character
+// is never split in half.
+func runeBoundary(s string, cut int) int {
+	if cut >= len(s) {
+		return len(s)
+	}
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return cut
+}
+
+// Executor dispatches the task's tools. It is the single place where a
+// model-supplied path becomes source access, so scope checks live here and run
+// before any provider is invoked.
+type Executor struct {
+	identity  Identity
+	inventory *Inventory
+	registry  *tool.Registry
+	obs       *ObservationLog
+	store     *FindingStore
+	head      string
+
+	mu              sync.Mutex
+	reqs            map[string]*RequirementStatus
+	order           []string
+	rejected        []string
+	revisions       map[string]string
+	lastObservation string
+	calls           int
+	closed          bool
+}
+
+func newExecutor(identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
+	e := &Executor{
+		identity: identity, inventory: inv, registry: reg, obs: obs, store: store, head: identity.Head,
+		reqs: make(map[string]*RequirementStatus, len(reqs)), revisions: make(map[string]string),
+	}
+	for _, req := range reqs {
+		e.reqs[req.ID] = &RequirementStatus{ID: req.ID}
+		e.order = append(e.order, req.ID)
+	}
+	return e
+}
+
+// Execute implements llmloop.ToolExecutor.
+func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCall, rec *session.TaskRecord, thinking string) llmloop.ToolOutcome {
+	e.mu.Lock()
+	e.calls++
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return llmloop.ToolOutcome{Content: Admit(StatusRejected, "investigation closed")}
+	}
+
+	args := map[string]any{}
+	if raw := strings.TrimSpace(call.Function.Arguments); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			return llmloop.ToolOutcome{Content: Admit(StatusFailed, "arguments are not valid JSON: "+err.Error())}
+		}
+	}
+
+	switch call.Function.Name {
+	case ToolFinding:
+		return e.submitFinding(args)
+	case ToolResult:
+		return e.submitResult(args)
+	case ToolFileRead, ToolFileFind, ToolCodeSearch, ToolFileReadDiff:
+		return llmloop.ToolOutcome{Content: e.source(ctx, call.Function.Name, args)}
+	default:
+		return llmloop.ToolOutcome{Content: Admit(StatusFailed, "unknown tool "+call.Function.Name)}
+	}
+}
+
+func (e *Executor) provider(name string) (tool.Provider, bool) {
+	return e.registry.Get(name)
+}
+
+// source runs one existing native provider under the scope gate.
+func (e *Executor) source(ctx context.Context, name string, args map[string]any) string {
+	prepared, status := e.gate(name, args)
+	if status != StatusComplete {
+		return Admit(status, scopeMessage(status, name))
+	}
+	provider, ok := e.provider(name)
+	if !ok {
+		return Admit(StatusFailed, "tool not registered: "+name)
+	}
+	out, err := provider.Execute(ctx, prepared)
+	if err != nil {
+		return Admit(classifyError(err), err.Error())
+	}
+	if name == ToolFileReadDiff && strings.HasPrefix(out, "Error: diff not found") {
+		// A path outside the candidate's change set is missing evidence, not a
+		// successful empty answer.
+		return Admit(StatusMissing, out)
+	}
+	if name == ToolFileReadDiff && strings.HasPrefix(out, "Error: no files found") {
+		return Admit(StatusMissing, out)
+	}
+	if name == ToolCodeSearch && isNoMatch(out) && e.inventory.Narrower() {
+		out += fmt.Sprintf("\nNote: only %d of the tracked files were in scope, so no match here does not establish absence elsewhere in the repository.\n",
+			len(e.inventory.Files()))
+	}
+	if name == ToolFileRead {
+		if id := e.observe(ctx, prepared, out); id != "" {
+			// The observation id is surfaced with the source window so the model
+			// cites evidence it actually saw instead of inventing an identifier.
+			out = strings.TrimRight(out, "\n") + "\nOBSERVATION: " + id + "\n"
+		}
+	}
+	return Admit(StatusComplete, out)
+}
+
+// gate validates a model-supplied argument set against the authorized inventory
+// before dispatch. Unknown or out-of-scope paths never reach a provider.
+func (e *Executor) gate(name string, args map[string]any) (map[string]any, Status) {
+	switch name {
+	case ToolFileRead:
+		path, _ := args["file_path"].(string)
+		status, ok := e.inventory.Allows(path)
+		if !ok {
+			return nil, status
+		}
+		return args, StatusComplete
+	case ToolFileReadDiff:
+		raw, _ := args["path_array"].([]any)
+		if len(raw) == 0 {
+			return nil, StatusFailed
+		}
+		for _, item := range raw {
+			path, _ := item.(string)
+			status, ok := e.inventory.Allows(path)
+			if !ok {
+				return nil, status
+			}
+		}
+		return args, StatusComplete
+	case ToolCodeSearch:
+		raw, _ := args["file_patterns"].([]any)
+		for _, item := range raw {
+			pattern, _ := item.(string)
+			pattern = strings.TrimSpace(pattern)
+			if pattern == "" {
+				continue
+			}
+			// A pattern that is not itself an authorized path would let the
+			// caller aim the search at files it may not read; a glob is therefore
+			// rejected rather than interpreted.
+			status, ok := e.inventory.Allows(strings.TrimSuffix(pattern, "/"))
+			if !ok {
+				return nil, status
+			}
+		}
+		return args, StatusComplete
+	default:
+		return args, StatusComplete
+	}
+}
+
+func scopeMessage(status Status, name string) string {
+	switch status {
+	case StatusExcluded:
+		return name + ": the requested path is tracked but excluded from this investigation (secret-like name, provider directory, or an explicitly excluded source). No content was read."
+	default:
+		return name + ": the requested path is outside the authorized inventory for this candidate. No content was read, and this is not evidence that the file does not exist."
+	}
+}
+
+func classifyError(err error) Status {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "unavailable to managed context"), strings.Contains(msg, "outside repository"):
+		return StatusExcluded
+	case strings.Contains(msg, "not found"), strings.Contains(msg, "does not exist"), strings.Contains(msg, "no such file"):
+		return StatusMissing
+	default:
+		return StatusFailed
+	}
+}
+
+func isNoMatch(out string) bool {
+	trimmed := strings.TrimSpace(out)
+	return trimmed == "No matches found" || trimmed == "// The file was not found" || trimmed == ""
+}
+
+// observe records the source window a file_read actually returned, so a finding
+// can only cite bytes the run saw. It returns the observation id.
+func (e *Executor) observe(ctx context.Context, args map[string]any, out string) string {
+	path, _ := args["file_path"].(string)
+	norm, err := normalizePath(path)
+	if err != nil {
+		return ""
+	}
+	e.mu.Lock()
+	revision, cached := e.revisions[norm]
+	e.mu.Unlock()
+	if !cached {
+		if revision, err = blobSHA(ctx, e.identity.Repository, e.head, norm); err != nil {
+			return ""
+		}
+		e.mu.Lock()
+		e.revisions[norm] = revision
+		e.mu.Unlock()
+	}
+	start, end := 1, 0
+	if v, ok := args["start_line"].(float64); ok && v > 0 {
+		start = int(v)
+	}
+	if v, ok := args["end_line"].(float64); ok && v > 0 {
+		end = int(v)
+	}
+	shown := parseShownRange(out, start)
+	if end == 0 || end < shown {
+		end = shown
+	}
+	obs := e.obs.Record(norm, revision, start, end, out)
+	e.mu.Lock()
+	e.lastObservation = obs.ID
+	e.mu.Unlock()
+	return obs.ID
+}
+
+// parseShownRange reads LINE_RANGE from a file_read result header.
+func parseShownRange(out string, fallback int) int {
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "LINE_RANGE: ") {
+			continue
+		}
+		var start, end int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(line, "LINE_RANGE: "), "%d-%d", &start, &end); err == nil && end >= start {
+			return end
+		}
+	}
+	return fallback
+}
+
+func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
+	draft := FindingDraft{
+		RequirementID: stringArg(args, "requirement_id"),
+		Path:          stringArg(args, "path"),
+		Revision:      stringArg(args, "revision"),
+		ObservationID: stringArg(args, "observation_id"),
+		StartLine:     intArg(args, "start_line"),
+		EndLine:       intArg(args, "end_line"),
+		Claim:         stringArg(args, "claim"),
+	}
+	known := make(map[string]bool, len(e.reqs))
+	for id := range e.reqs {
+		known[id] = true
+	}
+	finding, err := Validate(draft, e.identity, e.inventory, e.obs, known)
+	if err != nil {
+		e.mu.Lock()
+		e.rejected = append(e.rejected, err.Error())
+		e.mu.Unlock()
+		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
+	}
+	if err := e.store.Put(finding); err != nil {
+		e.mu.Lock()
+		e.rejected = append(e.rejected, err.Error())
+		e.mu.Unlock()
+		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
+	}
+	e.mu.Lock()
+	status := e.reqs[finding.RequirementID]
+	if err := status.resolve(finding.ID); err != nil {
+		e.mu.Unlock()
+		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
+	}
+	e.mu.Unlock()
+
+	body := "admitted finding " + finding.ID + " for requirement " + finding.RequirementID + " on " + finding.Path +
+		fmt.Sprintf(" (lines %d-%d, source %s)", finding.StartLine, finding.EndLine, finding.Revision)
+	return llmloop.ToolOutcome{Content: Admit(StatusComplete, body)}
+}
+
+func (e *Executor) submitResult(args map[string]any) llmloop.ToolOutcome {
+	summary := stringArg(args, "summary")
+	if strings.TrimSpace(summary) == "" {
+		return llmloop.ToolOutcome{Content: Admit(StatusRejected, "summary is empty")}
+	}
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	return llmloop.ToolOutcome{Action: llmloop.Complete, Content: Admit(StatusComplete, summary)}
+}
+
+func stringArg(args map[string]any, key string) string {
+	value, _ := args[key].(string)
+	return value
+}
+
+func intArg(args map[string]any, key string) int {
+	value, _ := args[key].(float64)
+	return int(value)
+}

@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 alibaba/open-code-review Contributors
+
+package requirementstask
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+
+	allowedext "github.com/alibaba/open-code-review/internal/config/allowlist"
+	"github.com/alibaba/open-code-review/internal/diff"
+	"github.com/alibaba/open-code-review/internal/tool"
+)
+
+// Status is the machine-readable admission state of one tool result. It is
+// rendered as the first line of every model-visible tool result so a caller can
+// distinguish "no such file" from "not allowed to see it" and both from a
+// complete read. Absence must never be inferred from a non-complete status.
+type Status string
+
+const (
+	// StatusComplete means the body holds the whole result.
+	StatusComplete Status = "complete"
+	// StatusTruncated means the body was cut at MaxToolResultBytes.
+	StatusTruncated Status = "truncated"
+	// StatusUnauthorized means the path is outside the authorized inventory.
+	StatusUnauthorized Status = "unauthorized"
+	// StatusExcluded means the path is tracked but a hard exclusion applies
+	// (secret-like name, provider directory, or an explicitly excluded source).
+	StatusExcluded Status = "excluded"
+	// StatusMissing means the path is authorized but has no source at the
+	// bound revision.
+	StatusMissing Status = "missing"
+	// StatusFailed means the tool itself failed (read error, timeout, bad args).
+	StatusFailed Status = "failed"
+	// StatusRejected means a submission was well-formed JSON but failed
+	// validation against the candidate or evidence contracts.
+	StatusRejected Status = "rejected"
+)
+
+// Inventory is the candidate-authorized source scope: the files a requirements
+// investigation may see, intersected with the hard exclusions the managed
+// context mechanism already enforces.
+//
+// It is deliberately built from the tracked file list at the bound revision, not
+// from a caller-supplied pattern, so an authorized path that is missing at that
+// revision is a construction error rather than a silent widening.
+type Inventory struct {
+	repoDir string
+	// files is the authorized set, normalized to slash form.
+	files map[string]bool
+	// tracked is the full tracked file list at the bound revision.
+	tracked []string
+	// excluded is the complement of files within tracked, which is what
+	// tool.Registry.SetManagedContextExclusions receives.
+	excluded []string
+}
+
+// BuildInventory resolves the authorized file set against the revision's tracked
+// file list. Every requested path must exist at that revision: accepting a path
+// that does not exist would make the scope claim wider than the repository.
+func BuildInventory(ctx context.Context, repoDir, revision string, authorized []string) (*Inventory, error) {
+	if len(authorized) == 0 {
+		return nil, fmt.Errorf("requirements: authorized inventory is empty")
+	}
+	tracked, err := listTrackedFiles(ctx, repoDir, revision)
+	if err != nil {
+		return nil, err
+	}
+	trackedSet := make(map[string]bool, len(tracked))
+	for _, name := range tracked {
+		trackedSet[name] = true
+	}
+
+	files := make(map[string]bool, len(authorized))
+	for _, name := range authorized {
+		norm, err := normalizePath(name)
+		if err != nil {
+			return nil, err
+		}
+		if !trackedSet[norm] {
+			return nil, fmt.Errorf("requirements: authorized path %q is not tracked at %s", norm, revision)
+		}
+		files[norm] = true
+	}
+
+	excluded := make([]string, 0, len(tracked))
+	for _, name := range tracked {
+		if !files[name] {
+			excluded = append(excluded, name)
+		}
+	}
+	sort.Strings(excluded)
+	return &Inventory{repoDir: repoDir, files: files, tracked: tracked, excluded: excluded}, nil
+}
+
+// InstallExclusions reuses the managed hard-exclusion mechanism instead of
+// re-implementing path security. Passing the complement of the authorized set
+// means the mechanism's own guards — traversal, absolute paths, secret-like
+// names and provider directories — apply on top of that complement, and search
+// and file-find results are filtered by the same predicate. The registry must not
+// be frozen yet: SetManagedContextExclusions panics afterwards by design.
+func (inv *Inventory) InstallExclusions(reg *tool.Registry) {
+	reg.SetManagedContextExclusions(inv.excluded)
+}
+
+// Files returns the authorized paths in sorted order.
+func (inv *Inventory) Files() []string {
+	out := make([]string, 0, len(inv.files))
+	for name := range inv.files {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Narrower reports whether the authorized set is a strict subset of the tracked
+// set. Callers use it to avoid reading an empty search result as proof that a
+// string is absent from the repository.
+func (inv *Inventory) Narrower() bool { return len(inv.files) < len(inv.tracked) }
+
+// Allows reports whether a model-supplied path is inside the authorized
+// inventory. It is the pre-dispatch gate: a path rejected here is never handed to
+// a provider, so no content is read at all rather than filtered afterwards.
+func (inv *Inventory) Allows(name string) (Status, bool) {
+	norm, err := normalizePath(name)
+	if err != nil {
+		return StatusUnauthorized, false
+	}
+	if allowedext.IsSecretPath(norm) || diff.ProviderDirPrefix(norm) != "" {
+		return StatusExcluded, false
+	}
+	if !inv.files[norm] {
+		return StatusUnauthorized, false
+	}
+	return StatusComplete, true
+}
+
+// normalizes a model-supplied path to the repository-relative slash form, or
+// reports why it cannot be trusted. Rejecting is the only safe answer for an
+// ambiguous identity: "./a/b", "a/./b" and "a/b" must not name different scopes.
+func normalizePath(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("requirements: empty path")
+	}
+	if strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("requirements: path contains a NUL byte")
+	}
+	slashed := strings.ReplaceAll(name, "\\", "/")
+	if path.IsAbs(slashed) || strings.HasPrefix(slashed, "/") {
+		return "", fmt.Errorf("requirements: absolute path %q is not allowed", name)
+	}
+	if len(slashed) > 1 && slashed[1] == ':' {
+		return "", fmt.Errorf("requirements: drive-qualified path %q is not allowed", name)
+	}
+	clean := path.Clean(slashed)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("requirements: path %q escapes the repository", name)
+	}
+	return clean, nil
+}
