@@ -30,7 +30,7 @@ preservation of the full P2b objective in the handoff.
 | P1 branch | `research/d4-p1-native-requirements-spike` |
 | P1 worktree | `D:/Project/_d4p1/p1`, clean, unmodified by this phase |
 | P2a worktree | `D:/Project/_d4p1/p2a`, branch `research/d4-p2a-source-lifecycle-scale`, based exactly on `c38a6be` |
-| P2a commit | `d6a9e6dc205f18f0a6dbddc4cf85339b2a0f738d` |
+| P2a implementation commit | `d6a9e6dc205f18f0a6dbddc4cf85339b2a0f738d` (the branch may carry later documentation-only commits) |
 | Dependency delta vs base | none (`go.mod`, `go.sum` unchanged) |
 | Shared-source delta vs base | `cmd/opencodereview/root.go` +1 line (P1's command registration); `internal/llmloop`, `internal/behaviortask`, `internal/tool` untouched |
 | M2 research PR #2 | `OPEN`, draft, head `996cdcb002f898a5b73ce8f9ce7931e6299b14e4` — unchanged |
@@ -49,12 +49,17 @@ Diagnosis: the authenticated account `hassanbht` has `{"admin":false,"maintain":
 on the repository. The token itself carries `repo` scope, so this is a
 collaborator-permission issue, not a credential-scope issue. `git ls-remote`
 confirms no `research/*` branch exists on the remote. **P1 is therefore not
-published**; the local commit is unchanged, and a git bundle is provided beside
-this worktree for the maintainer to push under an authorized account.
+published**: the local commit is unchanged, and bundles are provided beside the
+worktrees for the maintainer to push under an authorized account:
 
-The P2a branch inherits the same limitation: the local branch is reviewable, but
-`research/d4-p2a-source-lifecycle-scale` must be pushed by an account with write
-access.
+```
+D:/Project/_d4p1/D4-P1-c38a6be.bundle    research/d4-p1-native-requirements-spike
+D:/Project/_d4p1/D4-P2A.bundle           research/d4-p2a-source-lifecycle-scale
+```
+
+The same 403 was returned for the P2a branch. Both local branches are reviewable
+with `git log`/`git diff`; publication needs an account with write access, and no
+remote branch or pull request exists at the time of writing.
 
 ## 3. Source changes
 
