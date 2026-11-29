@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"strings"
 	"sync"
@@ -339,7 +340,21 @@ func (e *Executor) source(ctx context.Context, name string, args map[string]any)
 	}
 	out, err := provider.Execute(ctx, prepared)
 	if err != nil {
-		return Admit(classifyError(err), err.Error())
+		status := classifyError(err)
+		if name == ToolFileRead && status == StatusExecutionFailed {
+			// The native reader describes every failure as "not found", including a
+			// failed command, so absence is proven from the revision's own tree
+			// listing instead of from that wording. A listing that cannot be read
+			// leaves the failure a failure.
+			if absent, verified := e.verifiedAbsence(ctx, prepared); verified && absent {
+				status = StatusMissing
+			}
+		}
+		body := err.Error()
+		if status == StatusExecutionFailed {
+			body += "\nThe source tool itself failed, so nothing is concluded about this file: this is an execution failure, not an absence."
+		}
+		return Admit(status, body)
 	}
 	if name == ToolFileReadDiff && strings.HasPrefix(out, "Error: diff not found") {
 		// A path outside the candidate's change set is missing evidence, not a
@@ -472,10 +487,12 @@ func scopeMessage(status Status, name string) string {
 	}
 }
 
-// classifyError maps a provider failure onto a status. Typed causes are checked
-// first, before any text matching: a cancelled read is not an absent file, and
-// the native reader's "not found" wording is also used when it wraps a
-// cancellation or a failed command, so matching text alone would misreport both.
+// classifyError maps a provider failure onto a status. Typed causes decide it:
+// a cancelled read is not an absent file, a filesystem absence is, and a failed
+// command is neither. The reader's human-readable wording is never used to infer
+// absence, because the native reader labels every failure "not found" — a git
+// execution or storage failure included — and a file is missing only when the
+// revision's own tree listing proves it is.
 func classifyError(err error) Status {
 	if err == nil {
 		return StatusComplete
@@ -485,6 +502,9 @@ func classifyError(err error) Status {
 		return StatusCancelled
 	case errors.Is(err, context.DeadlineExceeded):
 		return StatusTimeout
+	case errors.Is(err, fs.ErrNotExist):
+		// A typed filesystem absence is an absent source, not a broken tool.
+		return StatusMissing
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
@@ -496,18 +516,42 @@ func classifyError(err error) Status {
 		return StatusCancelled
 	case strings.Contains(msg, "unavailable to managed context"), strings.Contains(msg, "outside repository"):
 		return StatusExcluded
-	case strings.Contains(msg, "not found"), strings.Contains(msg, "does not exist"), strings.Contains(msg, "no such file"):
-		// Git reports a path missing at a revision with exit status 128, so the
-		// reader's own absence wording has to be honoured before the process
-		// failure is considered: otherwise every deleted file would read as a
-		// broken command.
-		return StatusMissing
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return StatusExecutionFailed
 	}
 	return StatusFailed
+}
+
+// verifiedAbsence proves whether a file_read path is genuinely absent at the
+// revision the read named. The tree listing is exact (NUL-delimited names, no
+// quoting) and is read from the same pinned revision, so a path that was deleted
+// at the head or never existed there is reported absent while a listing failure
+// leaves the original failure intact.
+func (e *Executor) verifiedAbsence(ctx context.Context, args map[string]any) (absent, verified bool) {
+	raw, _ := args["file_path"].(string)
+	path, err := normalizePath(raw)
+	if err != nil {
+		return false, false
+	}
+	revision := e.head
+	if stringArg(args, "side") == "old" {
+		if e.identity.Base == "" {
+			return false, false
+		}
+		revision = e.identity.Base
+	}
+	names, err := listTrackedFiles(ctx, e.identity.Repository, revision)
+	if err != nil {
+		return false, false
+	}
+	for _, name := range names {
+		if name == path {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 func isNoMatch(out string) bool {

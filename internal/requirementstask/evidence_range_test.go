@@ -6,6 +6,8 @@ package requirementstask
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -159,7 +161,13 @@ func TestTypedFailuresClassifyBeforeTextMatching(t *testing.T) {
 	if got := classifyError(errors.New("file \"a.go\" not found: context canceled")); got != StatusCancelled {
 		t.Fatalf("wrapped cancellation = %s", got)
 	}
-	if got := classifyError(errors.New("file \"a.go\" not found: no such file or directory")); got != StatusMissing {
-		t.Fatalf("genuine absence = %s", got)
+	// A genuine absence is a typed filesystem cause. The same words without one
+	// are not absence: the native reader labels every failure "not found", so
+	// text alone would report a broken git command as an absent file.
+	if got := classifyError(fmt.Errorf("file %q not found: %w", "a.go", fs.ErrNotExist)); got != StatusMissing {
+		t.Fatalf("typed absence = %s", got)
+	}
+	if got := classifyError(errors.New(`file "a.go" not found: no such file or directory`)); got == StatusMissing {
+		t.Fatalf("absence wording without a typed cause was accepted as absence")
 	}
 }
