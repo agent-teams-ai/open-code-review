@@ -21,6 +21,10 @@ How to derive the obligations:
     that shows why it is necessary.
 - One obligation is one behaviour. Use `clause_of` for parts of one composite
   obligation rather than inventing a flat list of near-duplicates.
+- When the task concerns a report, result or other produced artifact, state an
+  obligation about the artifact's required shape or content whenever a base
+  contract, schema or existing behaviour establishes it. Describing only the
+  process that produces the artifact leaves that obligation unexamined.
 - Mark genuinely optional suggestions `kind: "optional"`; they are advice and can
   never be violated. Where the owner's words leave a material choice open, state the
   ambiguity in `ambiguity` instead of picking a reading.
