@@ -5,10 +5,13 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/alibaba/open-code-review/internal/llm"
 	"github.com/alibaba/open-code-review/internal/requirementstask"
 	"github.com/alibaba/open-code-review/internal/session"
 	"github.com/spf13/cobra"
@@ -34,8 +37,22 @@ func init() {
 	flags.StringArray("requirement", nil, "requirement as id=text (repeatable)")
 	flags.Int("max-requests", 4, "total model requests admitted, final submission included")
 	flags.String("out", "", "artifact directory for findings and result.json")
+	flags.Int("max-completion-tokens", 0, "per-request output ceiling; 0 keeps the native 2048")
 	flags.Bool("offline-fake", false, "run the deterministic offline script instead of a provider")
+	flags.Bool("live", false, "run against a loopback model endpoint (experimental launcher only)")
+	flags.String("llm-url", "", "loopback Responses API URL used with --live")
+	flags.String("llm-token", "", "capability token for the loopback endpoint used with --live")
+	flags.String("llm-protocol", "openai-responses", "protocol of the loopback endpoint; only openai-responses is supported")
+	flags.String("model", "", "model identifier reported to the loopback endpoint")
+	flags.Int("llm-timeout-sec", 150, "per-request timeout in seconds used with --live")
+	flags.String("run-label", "", "label recorded in the run artifact; the launcher's run id")
 	_ = flags.MarkHidden("offline-fake")
+	_ = flags.MarkHidden("live")
+	_ = flags.MarkHidden("llm-url")
+	_ = flags.MarkHidden("llm-token")
+	_ = flags.MarkHidden("llm-protocol")
+	_ = flags.MarkHidden("llm-timeout-sec")
+	_ = flags.MarkHidden("run-label")
 }
 
 func runRequirements(cmd *cobra.Command, _ []string) error {
@@ -48,9 +65,34 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	maxRequests, _ := flags.GetInt("max-requests")
 	out, _ := flags.GetString("out")
 	offlineFake, _ := flags.GetBool("offline-fake")
+	live, _ := flags.GetBool("live")
+	llmURL, _ := flags.GetString("llm-url")
+	llmToken, _ := flags.GetString("llm-token")
+	llmProtocol, _ := flags.GetString("llm-protocol")
+	model, _ := flags.GetString("model")
+	maxCompletion, _ := flags.GetInt("max-completion-tokens")
+	timeoutSec, _ := flags.GetInt("llm-timeout-sec")
+	runLabel, _ := flags.GetString("run-label")
+	if runLabel != "" {
+		fmt.Printf("run: %s\n", runLabel)
+	}
 
-	if !offlineFake {
+	if offlineFake == live {
+		return fmt.Errorf("ocr requirements needs exactly one transport: --offline-fake (deterministic script) or --live (loopback model endpoint)")
+	}
+	if !live && !offlineFake {
 		return fmt.Errorf("ocr requirements is offline-only in this phase: pass --offline-fake (no provider, no credential, no paid inference)")
+	}
+
+	var client llm.LLMClient
+	sessionModel := "spike-offline"
+	if live {
+		liveClient, err := liveRequirementsClient(llmURL, llmToken, llmProtocol, model, timeoutSec)
+		if err != nil {
+			return err
+		}
+		client = liveClient
+		sessionModel = model
 	}
 	if len(candidates) == 0 {
 		return fmt.Errorf("--candidate is required: the authorized source inventory must be declared explicitly")
@@ -75,22 +117,27 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	history := session.New(absRepo, "", "spike-offline", session.SessionOptions{
+	if !live {
+		client = requirementstask.NewOfflineScript(requirements[0].ID, candidates[0])
+	}
+
+	history := session.New(absRepo, "", sessionModel, session.SessionOptions{
 		ReviewMode: session.ReviewModeCommit, DiffCommit: head,
 	})
 	defer history.Finalize()
 
 	result, runErr := requirementstask.Run(cmd.Context(), requirementstask.Request{
-		RepoDir:         absRepo,
-		Base:            base,
-		Head:            head,
-		Requirements:    requirements,
-		AuthorizedFiles: candidates,
-		MaxRequests:     maxRequests,
-		Store:           store,
-		Client:          requirementstask.NewOfflineScript(requirements[0].ID, candidates[0]),
-		Model:           "spike-offline",
-		Session:         history,
+		RepoDir:             absRepo,
+		Base:                base,
+		Head:                head,
+		Requirements:        requirements,
+		AuthorizedFiles:     candidates,
+		MaxRequests:         maxRequests,
+		MaxCompletionTokens: maxCompletion,
+		Store:               store,
+		Client:              client,
+		Model:               sessionModel,
+		Session:             history,
 	})
 	if _, writeErr := requirementstask.WriteResult(out, result); writeErr != nil && runErr == nil {
 		runErr = writeErr
@@ -102,6 +149,50 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("artifacts: %s\n", out)
 	fmt.Printf("REQUIREMENTS_STATUS: %s\n", result.Status)
 	return runErr
+}
+
+// liveRequirementsClient builds the experimental provider client. The endpoint must
+// be loopback: this mode exists for the bounded proxy, and refusing a routable
+// endpoint keeps the experimental path from becoming a direct paid provider call.
+func liveRequirementsClient(rawURL, token, protocol, model string, timeoutSec int) (llm.LLMClient, error) {
+	if err := validateLoopbackEndpoint(rawURL); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("--llm-token is required with --live")
+	}
+	if strings.TrimSpace(model) == "" {
+		return nil, fmt.Errorf("--model is required with --live")
+	}
+	if canonical := llm.NormalizeProtocol(protocol); canonical != llm.ProtocolOpenAIResponses {
+		return nil, fmt.Errorf("--llm-protocol %q is not supported here: the experimental launcher speaks %s", protocol, llm.ProtocolOpenAIResponses)
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 150
+	}
+	return llm.NewOpenAIResponsesClient(llm.ClientConfig{
+		URL:     rawURL,
+		APIKey:  token,
+		Model:   model,
+		Timeout: time.Duration(timeoutSec) * time.Second,
+	}), nil
+}
+
+// validateLoopbackEndpoint rejects anything that is not an http loopback origin.
+func validateLoopbackEndpoint(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("--llm-url is not a URL: %w", err)
+	}
+	if parsed.Scheme != "http" {
+		return fmt.Errorf("--llm-url must use http on loopback, got scheme %q", parsed.Scheme)
+	}
+	switch parsed.Hostname() {
+	case "127.0.0.1", "localhost", "::1":
+		return nil
+	default:
+		return fmt.Errorf("--llm-url host %q is not loopback; the experimental path may only reach the bounded proxy", parsed.Hostname())
+	}
 }
 
 // parseRequirements parses id=text pairs, refusing duplicates so a requirement

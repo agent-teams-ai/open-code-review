@@ -80,10 +80,14 @@ type Request struct {
 	// native default. There is no caller-supplied diff text: diffs are derived
 	// from the pinned commits by BuildDiffs.
 	MaxContextTokens int
-	Store            *FindingStore
-	Client           llm.LLMClient
-	Model            string
-	Session          *session.SessionHistory
+	// MaxCompletionTokens overrides the per-request output ceiling. Zero keeps
+	// the native 2048. Reasoning tokens are billed inside this ceiling, so a
+	// medium-reasoning run needs it raised explicitly rather than silently.
+	MaxCompletionTokens int
+	Store               *FindingStore
+	Client              llm.LLMClient
+	Model               string
+	Session             *session.SessionHistory
 }
 
 // Result is the run's outcome. Status separates a completed investigation from a
@@ -173,13 +177,17 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if maxContextTokens <= 0 {
 		maxContextTokens = defaultMaxContextTokens
 	}
+	maxCompletionTokens := req.MaxCompletionTokens
+	if maxCompletionTokens <= 0 {
+		maxCompletionTokens = 2048
+	}
 
 	task := llmloop.Task{
 		ToolDefs:             ToolDefs(),
 		ExecuteTool:          executor.Execute,
 		MaxRounds:            req.MaxRequests - 1,
 		MaxContextTokens:     maxContextTokens,
-		MaxCompletionTokens:  2048,
+		MaxCompletionTokens:  maxCompletionTokens,
 		EmptyResponseMessage: "Every response must call one of the provided tools. Read authorized source, then record findings, then submit the result.",
 		Compression: llmloop.CompressionPolicy{
 			Messages: []llmloop.MessageTemplate{
