@@ -192,14 +192,15 @@ func (inv *Inventory) Allows(name string) (Status, bool) {
 // The path is never trimmed: Git allows a leading or trailing space in a tracked
 // filename, and trimming would silently turn " hidden.ts" into a different file
 // whose exclusion state is not the one the inventory computed. A path carrying a
-// control byte is refused outright, because it cannot be represented unambiguously
-// in the line-oriented tool output the model reads.
+// line break or NUL is refused outright, because it cannot be represented
+// unambiguously in the line-oriented tool output the model reads. A tab is kept:
+// it stays inside one line and the tools receive the exact bytes.
 func normalizePath(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("requirements: empty path")
 	}
 	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
+		if (r < 0x20 && r != '\t') || r == 0x7f {
 			return "", fmt.Errorf("requirements: path %q contains a control character that cannot be represented safely", name)
 		}
 	}
