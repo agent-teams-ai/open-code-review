@@ -93,10 +93,10 @@ type Result struct {
 	SchemaVersion string `json:"schema_version"`
 	// RunID is this investigation's own identity. Only findings carrying it are
 	// reported, so a reused artifact directory cannot merge two runs.
-	RunID  string `json:"run_id"`
-	Status string `json:"status"`
-	StopCause     string   `json:"stop_cause"`
-	Identity      Identity `json:"candidate"`
+	RunID     string   `json:"run_id"`
+	Status    string   `json:"status"`
+	StopCause string   `json:"stop_cause"`
+	Identity  Identity `json:"candidate"`
 	// Intent is the frozen interpretation the run started with, and Coverage is
 	// what it actually attempted.
 	Intent          IntentRecord        `json:"intent"`

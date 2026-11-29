@@ -5,6 +5,8 @@ package requirementstask
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -160,6 +162,13 @@ type e2eRun struct {
 func runE2E(t *testing.T, c e2eCase, reqs []Requirement, ownerText string, maxRequests int,
 	script func(step int, req llm.ChatRequest) (*llm.ChatResponse, error)) e2eRun {
 	t.Helper()
+	// Every case freezes the owner text when the published task provides one: an
+	// intent record with no owner digest cannot be audited.
+	if strings.TrimSpace(ownerText) == "" {
+		if task := frozenTaskFile(); task != nil {
+			ownerText = task.OwnerText
+		}
+	}
 	isolateHome(t)
 	history := newTestSession(t, c.dir)
 	store, err := NewFindingStore(filepath.Join(t.TempDir(), "findings"))
@@ -294,8 +303,16 @@ func TestP2BCorrectControlIsReportedAsSatisfied(t *testing.T) {
 	if run.result.StopCause != StopCauseCompleted || run.result.Status != ResultStatusCompleted {
 		t.Fatalf("stop = %s/%s", run.result.Status, run.result.StopCause)
 	}
-	if run.result.Intent.OwnerTextSHA256 != "" {
-		t.Fatalf("no owner text was supplied, so no digest should be frozen: %q", run.result.Intent.OwnerTextSHA256)
+	// The case supplies no owner text of its own, so the digest must be the frozen
+	// task's owner text: an unsourced interpretation would not be auditable.
+	task := frozenTaskFile()
+	if task == nil || task.OwnerText == "" {
+		t.Skip("the published task is not available in this run")
+	}
+	wantSum := sha256.Sum256([]byte(strings.TrimSpace(task.OwnerText)))
+	wantDigest := "sha256:" + hex.EncodeToString(wantSum[:])
+	if run.result.Intent.OwnerTextSHA256 != wantDigest {
+		t.Fatalf("owner text digest = %q, want the frozen task's %q", run.result.Intent.OwnerTextSHA256, wantDigest)
 	}
 }
 
