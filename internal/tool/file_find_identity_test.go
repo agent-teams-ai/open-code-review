@@ -40,7 +40,7 @@ func exoticNames() map[string]string {
 		"quote\"name.ts": "export const quoted = 1\n",
 		" lead space.ts": "export const spaced = 1\n",
 		"line\nbreak.ts": "export const broken = 1\n",
-		"ünïcode.ts":     "export const unicode = 1\n",
+		"ünïcode.ts":     "export const unicode = 1\n", // allow-non-english: fixture exercises non-ASCII path identity
 		"notes.ts":       "export const notes = 1\n",
 		"notes.ts.bak":   "export const nearMiss = 1\n",
 	}
@@ -98,7 +98,7 @@ func TestFileFindDoesNotDiscloseExcludedNamesInAnySpelling(t *testing.T) {
 		"quote\"name.ts",
 		" lead space.ts",
 		"line\nbreak.ts",
-		"ünïcode.ts",
+		"ünïcode.ts", // allow-non-english: fixture exercises non-ASCII path identity
 		"notes.ts.bak",
 	})
 	registry.Freeze()
