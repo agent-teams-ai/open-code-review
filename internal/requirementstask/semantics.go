@@ -47,6 +47,11 @@ const (
 // a violation is a demonstrated fact, insufficient evidence is an absence of
 // proof, an unassessed obligation was never examined, ambiguity is the owner's
 // open question, and an optional item is advice.
+// StopCauseNoIntent means the run never froze an interpretation, so it judged
+// nothing. It is a stop cause of its own: reporting it as a budget stop would
+// suggest more requests would have produced a verdict, which is false.
+const StopCauseNoIntent = "intent_not_declared"
+
 const (
 	StatusSupported     = "supported_satisfaction"
 	StatusViolated      = "confirmed_violation"
@@ -77,6 +82,14 @@ type IntentRecord struct {
 	Clauses         []string `json:"clauses,omitempty"`
 	// Synthetic lists requirements that no owner text or base contract states.
 	Synthetic []string `json:"evaluator_supplied,omitempty"`
+	// Derived is true when the investigation produced this interpretation from a
+	// short owner task rather than receiving it with the launch. A derived
+	// record carries the versions it passed through; a supplied one does not.
+	Derived bool `json:"derived,omitempty"`
+	// Versions is the append-only interpretation history, oldest first. Each
+	// entry names the digest it replaced and why, so a refinement can be read
+	// without reconstructing it from the result.
+	Versions []IntentVersion `json:"versions,omitempty"`
 }
 
 // Coverage records what the run actually attempted, so an empty result cannot be

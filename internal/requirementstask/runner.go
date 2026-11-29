@@ -135,13 +135,18 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("requirements: no finding store configured")
 	}
 	requirements := sortRequirements(req.Requirements)
-	if len(requirements) == 0 {
-		return Result{}, fmt.Errorf("requirements: no requirements to investigate")
+	// No requirement set means the task was launched with the owner's words only.
+	// The obligations then do not exist until the investigation states them, which
+	// it does through declare_intent before any finding is accepted.
+	derive := len(requirements) == 0
+	if derive && strings.TrimSpace(req.OwnerText) == "" {
+		return Result{}, fmt.Errorf("requirements: no requirements to investigate and no owner text to derive them from")
 	}
 
-	// The interpretation is frozen before the candidate is resolved and before any
-	// source is read: a candidate may not define or widen its own acceptance
-	// criteria during the investigation.
+	// With a supplied set the interpretation is frozen before the candidate is
+	// resolved and before any source is read: a candidate may not define or widen
+	// its own acceptance criteria during the investigation. With a derived set the
+	// record is filled from the declaration once it is accepted.
 	intent, err := freezeIntent(req.OwnerText, requirements, time.Now())
 	if err != nil {
 		return Result{}, err
@@ -171,6 +176,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	obs := NewObservationLog()
 	executor := newExecutor(runID, identity, inventory, registry, obs, req.Store, requirements)
+	if derive {
+		executor.enableDerivation(req.OwnerText)
+	}
 	client := &budgetClient{inner: req.Client, max: req.MaxRequests}
 
 	maxContextTokens := req.MaxContextTokens
@@ -183,7 +191,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	task := llmloop.Task{
-		ToolDefs:             ToolDefs(),
+		ToolDefs:             ToolDefsFor(derive),
 		ExecuteTool:          executor.Execute,
 		MaxRounds:            req.MaxRequests - 1,
 		MaxContextTokens:     maxContextTokens,
@@ -213,7 +221,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	runner := llmloop.NewRunner(deps, task)
 
-	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText), "requirements")
+	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText, derive), "requirements")
 	// Join the loop's native background work before freezing anything the result
 	// reports. The unmanaged loop schedules compression asynchronously at the
 	// soft threshold, and that goroutine can still be inside an admitted model
@@ -245,7 +253,21 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		result.Errors = append(result.Errors, runErr.Error())
 	}
 
+	if derive {
+		// The result reports the interpretation the run actually froze, not the
+		// empty placeholder it started with.
+		if record, _, ok := executor.derivedIntent(); ok {
+			result.Intent = record
+		}
+	}
 	result.StopCause = classifyStop(ctx, runErr, runResult, client, executor, obs.Len())
+	if derive {
+		if _, versions := executor.intentState(); versions == 0 {
+			// Nothing was ever frozen, so there was nothing to judge. This is not a
+			// budget stop: more requests would have allowed the same submission.
+			result.StopCause = StopCauseNoIntent
+		}
+	}
 	result.BudgetExhausted = result.StopCause == StopCauseBudgetExhausted
 	switch result.StopCause {
 	case StopCauseCompleted:
@@ -296,6 +318,8 @@ func unresolvedReason(cause string) string {
 		return "not established: the investigation was cancelled"
 	case StopCauseMissingEvidence:
 		return "not established: no authorized source could be observed"
+	case StopCauseNoIntent:
+		return "not established: the investigation never froze an interpretation, so nothing was judged"
 	case StopCauseExecutionFailed:
 		return "not established: the investigation failed"
 	case StopCauseInvalidSubmission:
@@ -532,7 +556,7 @@ func (e *Executor) rejectedReasons() []string {
 	return append([]string(nil), e.rejected...)
 }
 
-func initialMessages(identity Identity, inventory *Inventory, requirements []Requirement, maxRequests int, ownerText string) []llm.Message {
+func initialMessages(identity Identity, inventory *Inventory, requirements []Requirement, maxRequests int, ownerText string, derive bool) []llm.Message {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Candidate: repository %s at commit %s", identity.Repository, identity.Head))
 	if identity.Base != "" {
@@ -545,14 +569,22 @@ func initialMessages(identity Identity, inventory *Inventory, requirements []Req
 	if strings.TrimSpace(ownerText) != "" {
 		sb.WriteString("\nOwner task (verbatim, as supplied):\n")
 		sb.WriteString(strings.TrimSpace(ownerText))
-		sb.WriteString("\nThe requirements below are the frozen interpretation supplied with that task. ")
-		sb.WriteString("Investigate them against the candidate; nothing in the candidate may widen or narrow them.\n")
+		if derive {
+			sb.WriteString("\n" + intentPrompt + "\n")
+		} else {
+			sb.WriteString("\nThe requirements below are the frozen interpretation supplied with that task. ")
+			sb.WriteString("Investigate them against the candidate; nothing in the candidate may widen or narrow them.\n")
+		}
 	}
 	sb.WriteString("\nAuthorized sources (the only files you may read, find or search):\n")
 	for _, name := range inventory.Files() {
 		sb.WriteString("  - " + name + "\n")
 	}
 	sb.WriteString(fmt.Sprintf("\nRequests available (final submission included): %d. One request is always reserved for the final submission.\n", maxRequests))
+	if derive {
+		sb.WriteString("\nRequirements: none supplied. Derive them with declare_intent before any finding.\n")
+		return []llm.Message{llm.NewTextMessage("user", sb.String())}
+	}
 	sb.WriteString("\nRequirements:\n")
 	for _, req := range requirements {
 		annotations := make([]string, 0, 3)

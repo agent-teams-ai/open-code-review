@@ -50,8 +50,13 @@ var sideParameter = map[string]any{
 // part of it: an investigation that finishes early must be able to close without
 // spending the reserved final request, exactly as the existing behavior task
 // exposes its submission tool in the main round.
-func ToolDefs() []llm.ToolDef {
-	return []llm.ToolDef{
+func ToolDefs() []llm.ToolDef { return ToolDefsFor(false) }
+
+// ToolDefsFor offers the declaration tool only when the run has to derive its
+// own interpretation. A supplied-intent run sees exactly the tool set the frozen
+// P3 runs saw, so the two paths are not silently different investigations.
+func ToolDefsFor(derive bool) []llm.ToolDef {
+	defs := []llm.ToolDef{
 		{
 			Type: "function",
 			Function: llm.FunctionDef{
@@ -144,6 +149,10 @@ func ToolDefs() []llm.ToolDef {
 			},
 		},
 	}
+	if !derive {
+		return defs
+	}
+	return append([]llm.ToolDef{IntentToolDef()}, defs...)
 }
 
 // ResultToolDef is the only tool available in the final submission request, so a
@@ -271,6 +280,14 @@ type Executor struct {
 	searches  []string
 	truncated int
 	refusals  int
+
+	// Derived-intent state. A task launched without a requirement set declares
+	// its own interpretation through ToolIntent; a supplied set leaves these
+	// empty and the tool refuses to run.
+	derive         bool
+	ownerText      string
+	intentVersions []IntentVersion
+	intentDigest   string
 }
 
 func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
@@ -309,6 +326,8 @@ func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCal
 	}
 
 	switch call.Function.Name {
+	case ToolIntent:
+		return e.declareIntent(args)
 	case ToolFinding:
 		return e.submitFinding(args)
 	case ToolResult:
@@ -688,6 +707,9 @@ func parseShownRange(out string, fallback int) int {
 }
 
 func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
+	if blocked, stop := e.intentGate(); stop {
+		return blocked
+	}
 	draft := FindingDraft{
 		RequirementID: stringArg(args, "requirement_id"),
 		Path:          stringArg(args, "path"),
@@ -727,6 +749,9 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 }
 
 func (e *Executor) submitResult(args map[string]any) llmloop.ToolOutcome {
+	if blocked, stop := e.intentGate(); stop {
+		return blocked
+	}
 	summary := stringArg(args, "summary")
 	if strings.TrimSpace(summary) == "" {
 		e.mu.Lock()

@@ -122,6 +122,9 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if !live {
+		if len(requirements) == 0 {
+			return fmt.Errorf("--offline-fake replays a scripted finding for a supplied requirement; a derived-intent task has no requirement to script")
+		}
 		client = requirementstask.NewOfflineScript(requirements[0].ID, candidates[0])
 	}
 
@@ -245,7 +248,11 @@ func parseTaskFile(taskPath string) (string, []requirementstask.Requirement, err
 		return "", nil, fmt.Errorf("--task-file %s has no owner_text: the task must carry the owner's own words", taskPath)
 	}
 	if len(file.Requirements) == 0 {
-		return "", nil, fmt.Errorf("--task-file %s has no requirements", taskPath)
+		// A task file with the owner's words and no requirement set asks the
+		// investigator to derive the obligations itself. That is a deliberate
+		// mode, not a malformed file: the run refuses to judge anything until it
+		// has frozen an interpretation through declare_intent.
+		return ownerText, nil, nil
 	}
 	requirements := make([]requirementstask.Requirement, 0, len(file.Requirements))
 	seen := make(map[string]bool, len(file.Requirements))

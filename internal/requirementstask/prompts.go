@@ -21,6 +21,7 @@ const (
 
 var (
 	systemPrompt             = mustPrompt("requirements_system.md")
+	intentPrompt             = mustPrompt("requirements_intent.md")
 	gracePrompt              = graceMarker + "\n" + mustPrompt("requirements_grace.md")
 	compressionSystemPrompt  = compressionMarker + "\n" + mustPrompt("requirements_compression_system.md")
 	compressionUserPrompt    = mustPrompt("requirements_compression_user.md")

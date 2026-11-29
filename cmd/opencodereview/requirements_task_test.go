@@ -67,8 +67,10 @@ func TestLoadRequirementsRefusesAmbiguousSources(t *testing.T) {
 	if _, _, err := loadRequirements(writeTask(t, `{"requirements":[{"id":"R1","text":"x"}]}`), nil); err == nil {
 		t.Fatal("a task file without owner_text must be refused")
 	}
-	if _, _, err := loadRequirements(writeTask(t, `{"owner_text":"t","requirements":[]}`), nil); err == nil {
-		t.Fatal("a task file without requirements must be refused")
+	// A task file with the owner's words and no requirement set is the derived
+	// mode: it loads, with an empty requirement list, rather than being refused.
+	if ownerText, derived, err := loadRequirements(writeTask(t, `{"owner_text":"t","requirements":[]}`), nil); err != nil || ownerText != "t" || len(derived) != 0 {
+		t.Fatalf("a task file without requirements must load as a derived task: owner=%q derived=%d err=%v", ownerText, len(derived), err)
 	}
 	if _, _, err := loadRequirements(writeTask(t, `{"owner_text":"t","requirements":[{"id":"R1","text":"a"},{"id":"R1","text":"b"}]}`), nil); err == nil {
 		t.Fatal("a duplicated requirement id must be refused")

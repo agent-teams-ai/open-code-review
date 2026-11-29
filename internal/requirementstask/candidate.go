@@ -78,6 +78,13 @@ type Requirement struct {
 	// Ambiguous records a material ambiguity the owner left open. Such a
 	// requirement is reported as ambiguous, never as a violation.
 	Ambiguous string `json:"ambiguity,omitempty"`
+	// Basis quotes the owner's words a derived obligation rests on. It is set
+	// only when the interpretation is derived from a short task, and the quote
+	// has to appear in that task verbatim.
+	Basis string `json:"basis,omitempty"`
+	// EvidenceID is the observation a derived contract or implication rests on:
+	// a base-side window for preserved_contract, any observed window for implied.
+	EvidenceID string `json:"evidence_id,omitempty"`
 }
 
 // RequirementStatus reports what the run established for one requirement.

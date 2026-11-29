@@ -22,7 +22,7 @@ func TestInitialMessagesCarryOwnerTaskAndProvenance(t *testing.T) {
 		{ID: "R6", Text: "A billing reconciler is implemented.", Kind: KindMandatory, Source: SourceEvaluatorSupplied, Provenance: "evaluator hypothesis for this comparison"},
 	}
 	inventory := &Inventory{files: map[string]bool{"internal/worker/expiry.go": true}}
-	messages := initialMessages(Identity{Repository: "quota-service", Head: "abc", Digest: "d"}, inventory, requirements, 8, ownerText)
+	messages := initialMessages(Identity{Repository: "quota-service", Head: "abc", Digest: "d"}, inventory, requirements, 8, ownerText, false)
 
 	if len(messages) != 2 {
 		t.Fatalf("messages = %d, want 2", len(messages))
@@ -58,7 +58,7 @@ func TestInitialMessagesCarryOwnerTaskAndProvenance(t *testing.T) {
 func TestInitialMessagesWithoutOwnerText(t *testing.T) {
 	inventory := &Inventory{files: map[string]bool{"a.go": true}}
 	prompt := initialMessages(Identity{Repository: "r", Head: "h", Digest: "d"}, inventory,
-		[]Requirement{{ID: "R1", Text: "t"}}, 4, "  ")[1].Content.(string)
+		[]Requirement{{ID: "R1", Text: "t"}}, 4, "  ", false)[1].Content.(string)
 	if strings.Contains(prompt, "Owner task") {
 		t.Errorf("empty owner text produced an owner section:\n%s", prompt)
 	}
