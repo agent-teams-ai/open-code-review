@@ -35,7 +35,7 @@ maintainer acceptance as pending.
 | 11.1 | Short-request test claimed requirement inference | `p2b_e2e_test.go` | the case supplied `quotaRequirements()` and read as though it derived them | renamed to `TestP2BExternallySuppliedInterpretationIsPreservedForShortOwnerText`, with the limit stated in the comment | n/a | `893050f` |
 | 11.2 | R6 labelled `owner_stated` | research task file | the frozen owner text never mentions billing | new `evaluator_supplied` source with provenance; recorded separately from the owner-derived set; never counted as mandatory | `TestEvaluatorSuppliedRequirementIsNeverOwnerStated`, E2E assertion that R6 is not in `Mandatory` | `893050f` |
 | 11.3 | S3 cited the worker for a startup requirement | `p2b_e2e_test.go` | R1.1 was cited from `internal/worker/expiry.go`, which cannot establish startup ordering | the case reads `cmd/quota-service/main.go` and cites the `sweeper.Sweep` call before `net.Listen` | S3 E2E | `893050f` |
-| 12 | CI skipped every fixture case | `.github/workflows/managed-ci.yml` | `TestP2B*` skipped without `REQUIREMENTS_FIXTURE_ROOT`, so the green job proved nothing | CI clones Task Verification at a pinned commit, materializes the four candidates, runs the nine cases with `-race` in qualification mode, and requires at least nine passes | CI step added in `fa90af3`'s successor | see PR |
+| 12 | CI skipped every fixture case | `.github/workflows/managed-ci.yml` | `TestP2B*` skipped without `REQUIREMENTS_FIXTURE_ROOT`, so the green job proved nothing | CI clones Task Verification at a pinned commit, materializes the four candidates, runs the nine cases with `-race` in qualification mode, and requires at least nine passes | `3d7e971`, `7016847` |
 | intent | Interpretation could not be shown independent of the candidate | `intent_independence_test.go` | none: the freeze happened before source access but nothing tested it | one frozen owner request runs against S1 and S3; intent and requirement provenance must be byte-identical while verdicts differ | `TestIntentIsIndependentOfCandidate` | `e9cfd65` |
 
 ## 2. What reproduced before the fix
@@ -67,6 +67,17 @@ maintainer acceptance as pending.
 | Full offline evaluation | `OCR_REPO=<checkout> d4/scripts/evaluate.sh <work>` | `qualification: PASS`, oracle 4/4, verifier 4/4, 0 problems |
 | Fail-closed gate | `node d4/scripts/check-fail-closed.mjs …` | baseline 0, A 1, B 1, C 1 — `PASS` |
 | Format / vet / build | `gofmt -l`, `go vet ./internal/requirementstask/`, `go build ./...` | clean |
+| Repository suite | `go test -count=1 ./...` | 26 packages `ok`; the three pre-existing Windows-only failures (`internal/diff`, `internal/llm`, `internal/tool`) unchanged |
+| CI, fixture-backed | run [46247885993](https://github.com/agent-teams-ai/open-code-review/actions/runs/46247885993), head `7016847` | `success`; the qualification step materialized S1/S2/S3/S7 at `1d204fb` and ran ten `TestP2B*` passes under `-race` in 3.8 s |
+
+CI initially failed for two reasons that the local runs could not see, and both
+were fixed rather than muted: the English-only source check rejected the Unicode
+path fixture (now marked with its reason), and the check and the validator
+disagreed about a tab in a filename (a tab stays inside one line, so it is now
+kept; only line breaks and NUL are refused). A third failure was environmental:
+the research repository had no executable bit on `materialize.sh`, so CI could not
+run it from a fresh clone; the mode is fixed in the research repository and the
+step invokes it with `bash`.
 
 Race environment: the pinned Docker image from P2a was unavailable (the daemon
 stopped answering; `docker ps` timed out, and the only WSL distribution is the
@@ -90,7 +101,29 @@ What this still does not prove: the requirement set is caller-supplied. This pha
 verifies that a frozen interpretation cannot be reshaped by a candidate; it does
 not verify that a model would derive the same requirements from the owner text.
 
-## 5. Known limitations
+## 5. S7 holdout qualification
+
+S7 is a source-discovery case, not an unseen holdout. Precisely:
+
+- It was **not** held out from prompt development or tool-policy tuning: its
+  source is published and the deterministic harness exercises it.
+- It **was** held out from the offline oracle construction in the sense that its
+  decisive source was moved to a second commit, so a run that only reads the
+  changed worker cannot find it; the oracle derives behaviour from HTTP, not from
+  that layout.
+- No real-model inference has ever run on it.
+
+What it tests: whether a multi-commit candidate whose decisive behaviour lives in
+an untouched package can still be reached through search. What is already
+exposed: the mechanism (S3's), the moved file, and the expectation that the run
+reports a confirmed violation of R1.2.
+
+If a genuinely unseen live holdout is wanted, the bounded way to get it is a new
+variant frozen before the run, with its patch, oracle receipt and expectation
+committed and then not exercised locally. That needs owner approval; this phase
+created no additional fixture.
+
+## 6. Known limitations
 
 - No model ran. These are substrate, semantics and ground-truth qualifications.
 - The three pre-existing Windows-only failures (`internal/diff`, `internal/llm`,
@@ -106,3 +139,26 @@ not verify that a model would derive the same requirements from the owner text.
 - The race detector ran on Windows with MinGW, not in the P2a Linux container.
 - Maintainer acceptance is pending: PR #15 is still a Draft with no recorded
   review decision.
+
+## 7. Bounded P3 proposal (planning only, not funded)
+
+Nothing in this section was executed or approved. Pricing was refreshed on
+2026-11-29 from the provider's published list (gpt-5.1: $1.25 per 1M input, $10
+per 1M output, <https://developers.openai.com/api/docs/pricing>); it must be
+re-checked at approval time.
+
+- Cases: S1 (complete control), S3 (cross-component defect), S2 (missing
+  functionality comparator). S7 stays out until a fresh variant is frozen.
+- Model/provider: one model through the existing OCR client, no fallback model,
+  no reasoning-effort escalation.
+- Requests: 12 per case maximum (10 investigation, 1 compression reserve, 1 final
+  submission), 36 aggregate.
+- Tokens: 32k input and 2k output per request, enforced by the loop's context cap.
+- Worst-case spend: 36 × 32k = 1.152M input and 36 × 2k = 72k output → $1.44 +
+  $0.72 = **$2.16**, rounded up to a $3.00 ceiling including retries.
+- Ground truth: the frozen oracle receipts, not the model's own report.
+- Stop conditions: any request refusal, any candidate identity mismatch, a
+  receipt disagreement, or spend above the ceiling ends the run and the phase.
+- Still unproven offline: whether a real model finds the moved/indirect source
+  within the request budget, and whether its free-text claims are as accurate as
+  its verdicts.
