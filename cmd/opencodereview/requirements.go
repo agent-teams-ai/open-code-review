@@ -153,6 +153,10 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("findings: %d\n", len(result.Findings))
 	fmt.Printf("artifacts: %s\n", out)
 	fmt.Printf("REQUIREMENTS_STATUS: %s\n", result.Status)
+	// The durable record is a log of accepted findings, and a parent may keep a
+	// positive claim beside a violated clause. The view is derived from that same
+	// result, so what the owner reads cannot disagree with what was stored.
+	fmt.Print(requirementstask.BuildOwnerView(result).Text())
 	return runErr
 }
 
