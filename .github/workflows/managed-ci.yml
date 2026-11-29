@@ -67,6 +67,30 @@ jobs:
       - name: Run native tests with race detector
         run: make test
 
+      # The requirements investigator's end-to-end cases need the frozen
+      # quota-service fixture, which lives in the Task Verification repository.
+      # Without it every case skips, and a green job would then be evidence of
+      # nothing. This step materializes the pinned fixture and runs the cases in
+      # qualification mode, where a missing fixture is a hard failure.
+      - name: Qualify the requirements investigator against the frozen fixture
+        env:
+          FIXTURE_COMMIT: 2c2f4c5b80c65f07cef72e7541e2c6fad39cd01d
+        run: |
+          set -euo pipefail
+          tv="$RUNNER_TEMP/task-verification"
+          git clone --quiet --no-checkout https://github.com/agent-teams-ai/task-verification.git "$tv"
+          git -C "$tv" checkout --quiet "$FIXTURE_COMMIT"
+          [[ "$(git -C "$tv" rev-parse HEAD)" == "$FIXTURE_COMMIT" ]]
+          for variant in S1 S2 S3 S7; do
+            "$tv/d4/tools/materialize.sh" "$RUNNER_TEMP/fixtures/$variant" "$variant"
+          done
+          REQUIREMENTS_FIXTURE_ROOT="$RUNNER_TEMP/fixtures" \
+          REQUIREMENTS_FIXTURE_MANIFEST="$tv/d4/candidates/match.json" \
+          REQUIREMENTS_FIXTURE_TASK="$tv/d4/tasks/quota-rollover.json" \
+          REQUIREMENTS_QUALIFICATION=1 \
+            go test -count=1 -race -v -run 'TestP2B' ./internal/requirementstask/ | tee "$RUNNER_TEMP/e2e.log"
+          [[ "$(grep -c '^--- PASS: TestP2B' "$RUNNER_TEMP/e2e.log")" -ge 9 ]]
+
       - name: Check native dependencies for reachable vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
 
