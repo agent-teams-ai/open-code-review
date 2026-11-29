@@ -91,7 +91,7 @@ func TestLeadingSpaceFilenameKeepsItsIdentity(t *testing.T) {
 }
 
 func TestTabAndUnicodeFilenamesKeepTheirIdentity(t *testing.T) {
-	names := []string{"café/ünïcode.ts", "  leading.ts"}
+	names := []string{"café/ünïcode.ts", "  leading.ts"} // allow-non-english: Unicode path-identity fixture
 	if runtime.GOOS != "windows" {
 		// Windows forbids a tab in a file name; the parser itself is covered by
 		// the NUL-delimited path listing on platforms that allow it.
