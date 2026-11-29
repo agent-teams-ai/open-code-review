@@ -106,6 +106,9 @@ func NewOfflineScript(requirementID, path string) *ScriptedTransport {
 				"start_line":     1,
 				"end_line":       endLine,
 				"claim":          "offline spike: the authorized source was read and cited",
+				// The current schema requires the claim kind. The demo states the
+				// reading it made instead of relying on a legacy default.
+				"claim_kind": ClaimSatisfaction,
 			})), nil
 		default:
 			return ToolCallResponse(Call("result", ToolResult, map[string]any{
