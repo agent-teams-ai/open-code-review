@@ -189,6 +189,34 @@ func TestParentViolationWithUnresolvedChildStaysViolated(t *testing.T) {
 	}
 }
 
+// Finding 11.2: a requirement the owner never wrote must be recorded as
+// evaluator-supplied material, not as something the owner asked for.
+func TestEvaluatorSuppliedRequirementIsNeverOwnerStated(t *testing.T) {
+	reqs := []Requirement{
+		{ID: "R1", Text: "roll the window over", Source: SourceOwnerStated},
+		{ID: "R6", Text: "the billing reconciler must not double-count a reset",
+			Kind: KindMandatory, Source: SourceEvaluatorSupplied,
+			Provenance: "synthetic evaluator material: the owner text says nothing about billing"},
+	}
+	intent, err := freezeIntent("roll the window over", sortRequirements(reqs), time.Now())
+	if err != nil {
+		t.Fatalf("freeze: %v", err)
+	}
+	if len(intent.Synthetic) != 1 || intent.Synthetic[0] != "R6" {
+		t.Fatalf("synthetic = %v", intent.Synthetic)
+	}
+	for _, id := range intent.Mandatory {
+		if id == "R6" {
+			t.Fatalf("R6 was counted as owner-derived: %+v", intent)
+		}
+	}
+	withoutProvenance := append([]Requirement(nil), reqs...)
+	withoutProvenance[1].Provenance = ""
+	if _, err := freezeIntent("roll the window over", sortRequirements(withoutProvenance), time.Now()); err == nil {
+		t.Fatal("evaluator-supplied material without provenance must be refused")
+	}
+}
+
 // Finding 2.3: clause policy. Accepted combinations settle; unsupported ones are
 // refused during intent construction rather than reinterpreted.
 func TestOptionalParentPolicy(t *testing.T) {

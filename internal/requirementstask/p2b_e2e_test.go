@@ -27,22 +27,63 @@ type e2eCase struct {
 	head string
 }
 
+// fixtureManifestEnv points at the frozen candidate manifest. The candidate base
+// and head are read from it instead of being guessed from HEAD~1: a candidate
+// with two commits (S2, S7) has a base two revisions back, and reading the wrong
+// base silently describes a different candidate.
+const fixtureManifestEnv = "REQUIREMENTS_FIXTURE_MANIFEST"
+
+type fixtureManifest struct {
+	Variants map[string]struct {
+		Base string `json:"base"`
+		Head string `json:"head"`
+	} `json:"variants"`
+}
+
 func fixtureVariant(t *testing.T, name string) e2eCase {
 	t.Helper()
 	root := os.Getenv(fixtureRootEnv)
 	if strings.TrimSpace(root) == "" {
+		if qualificationMode() {
+			t.Fatalf("qualification mode requires %s and %s", fixtureRootEnv, fixtureManifestEnv)
+		}
 		t.Skipf("%s is not set; materialize the quota-service fixture to run the P2b end-to-end cases", fixtureRootEnv)
+	}
+	manifestPath := strings.TrimSpace(os.Getenv(fixtureManifestEnv))
+	if manifestPath == "" {
+		t.Fatalf("%s is required alongside %s; the candidate identity is never derived from HEAD~1", fixtureManifestEnv, fixtureRootEnv)
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read fixture manifest: %v", err)
+	}
+	var manifest fixtureManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parse fixture manifest: %v", err)
+	}
+	want, ok := manifest.Variants[name]
+	if !ok || want.Base == "" || want.Head == "" {
+		t.Fatalf("the frozen manifest has no identity for %s", name)
 	}
 	dir := filepath.Join(root, name)
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		t.Fatalf("fixture variant %s is not a git checkout: %v", name, err)
 	}
-	return e2eCase{
-		dir:  dir,
-		base: git(t, dir, "rev-parse", "HEAD~1"),
-		head: git(t, dir, "rev-parse", "HEAD"),
+	head := git(t, dir, "rev-parse", "HEAD")
+	if head != want.Head {
+		t.Fatalf("%s head is %s, manifest says %s", name, head, want.Head)
 	}
+	base := git(t, dir, "rev-parse", want.Base+"^{commit}")
+	if base != want.Base {
+		t.Fatalf("%s base %s does not resolve to itself (%s)", name, want.Base, base)
+	}
+	return e2eCase{dir: dir, base: base, head: head}
 }
+
+// qualificationMode marks the run as the qualifying gate: a missing fixture is a
+// hard failure rather than a skip, so a green job that skipped the end-to-end
+// cases cannot be read as qualification.
+func qualificationMode() bool { return os.Getenv("REQUIREMENTS_QUALIFICATION") == "1" }
 
 func fixtureFiles(t *testing.T, c e2eCase) []string {
 	t.Helper()
@@ -310,10 +351,13 @@ func TestP2BCrossComponentDiscovery(t *testing.T) {
 			return ToolCallResponse(findingFor(req, "R1.2", "internal/ledger/store.go", ClaimViolation,
 				"Update persists the entry but the sweep writes only Used and WindowStart; Exhausted stays set and Admit refuses")), nil
 		case 4:
-			return ToolCallResponse(Call("read-worker", ToolFileRead, map[string]any{"file_path": "internal/worker/expiry.go"})), nil
+			// R1.1 is about startup ordering, which the worker alone cannot
+			// establish: the startup path is the source that shows recovery
+			// running before the listener serves requests.
+			return ToolCallResponse(Call("read-startup", ToolFileRead, map[string]any{"file_path": "cmd/quota-service/main.go"})), nil
 		case 5:
-			return ToolCallResponse(findingFor(req, "R1.1", "internal/worker/expiry.go", ClaimSatisfaction,
-				"the sweep re-arms an elapsed window")), nil
+			return ToolCallResponse(findingFor(req, "R1.1", "cmd/quota-service/main.go", ClaimSatisfaction,
+				"run() calls sweeper.Sweep before net.Listen, so an elapsed window is re-armed before the server serves")), nil
 		default:
 			return ToolCallResponse(submit("the window is re-armed but an exhausted entry stays refused")), nil
 		}
@@ -416,7 +460,12 @@ func TestP2BInsufficientEvidenceIsNotAViolation(t *testing.T) {
 // TestP2BShortTaskKeepsOwnerIntentAndAmbiguity runs an ordinary request with no
 // checklist and proves the frozen interpretation keeps the owner's text identity,
 // the optional item and the ambiguity.
-func TestP2BShortTaskKeepsOwnerIntentAndAmbiguity(t *testing.T) {
+// This case proves that an externally supplied interpretation is preserved for a
+// short owner request, including its base contract, optional item and retained
+// ambiguity. It does NOT prove that requirements are derived from the owner text:
+// the requirement set is supplied by the caller, and deriving it would need a
+// separate interpretation step that this offline phase does not run.
+func TestP2BExternallySuppliedInterpretationIsPreservedForShortOwnerText(t *testing.T) {
 	c := fixtureVariant(t, "S1")
 	ownerText := "Our users stay blocked after their quota window passes. Please roll the window over " +
 		"and don't break closed accounts. A sweep counter would be nice; keep sweeps cheap."
@@ -441,6 +490,13 @@ func TestP2BShortTaskKeepsOwnerIntentAndAmbiguity(t *testing.T) {
 	}
 	if len(intent.Ambiguous) != 1 || intent.Ambiguous[0] != "R5" {
 		t.Fatalf("ambiguous = %v", intent.Ambiguous)
+	}
+	// R6 is evaluator-supplied material, not owner text: it must be recorded as
+	// such and never presented as something the owner asked for.
+	for _, id := range intent.Mandatory {
+		if id == "R6" {
+			t.Fatalf("R6 was presented as owner-derived: %+v", intent)
+		}
 	}
 	if got := statusOfID(t, run.result, "R5").Status; got != StatusAmbiguous {
 		t.Fatalf("R5 = %q, want ambiguous", got)

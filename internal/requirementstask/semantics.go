@@ -36,6 +36,11 @@ const (
 	// SourceImplied means it follows necessarily from an owner-stated
 	// requirement, and the derivation is recorded.
 	SourceImplied = "implied"
+	// SourceEvaluatorSupplied means the obligation is synthetic: the evaluator
+	// added it to exercise a requirement whose source is outside the repository.
+	// It is assessed like a mandatory requirement but it is never presented as
+	// owner-stated, and its provenance names the evaluator as the author.
+	SourceEvaluatorSupplied = "evaluator_supplied"
 )
 
 // Assessment statuses. They are deliberately not one "not satisfied" bucket:
@@ -70,6 +75,8 @@ type IntentRecord struct {
 	Optional        []string `json:"optional_improvements,omitempty"`
 	Ambiguous       []string `json:"ambiguous_requirements,omitempty"`
 	Clauses         []string `json:"clauses,omitempty"`
+	// Synthetic lists requirements that no owner text or base contract states.
+	Synthetic []string `json:"evaluator_supplied,omitempty"`
 }
 
 // Coverage records what the run actually attempted, so an empty result cannot be
@@ -145,7 +152,7 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 		// An unset source is the v1 shape: the caller supplied the requirement
 		// directly, so it is owner-stated by construction.
 		case "", SourceOwnerStated:
-		case SourcePreservedContract, SourceImplied:
+		case SourcePreservedContract, SourceImplied, SourceEvaluatorSupplied:
 			if strings.TrimSpace(req.Provenance) == "" {
 				return IntentRecord{}, fmt.Errorf("requirements: requirement %s claims source %q without provenance", req.ID, req.Source)
 			}
@@ -188,6 +195,10 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 				record.Preserved = append(record.Preserved, req.ID)
 			case SourceImplied:
 				record.Implied = append(record.Implied, req.ID)
+			case SourceEvaluatorSupplied:
+				// Assessed, but never counted as owner-derived.
+				record.Synthetic = append(record.Synthetic, req.ID)
+				continue
 			}
 			record.Mandatory = append(record.Mandatory, req.ID)
 		}
@@ -201,6 +212,7 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 	sort.Strings(record.Optional)
 	sort.Strings(record.Ambiguous)
 	sort.Strings(record.Clauses)
+	sort.Strings(record.Synthetic)
 	return record, nil
 }
 
