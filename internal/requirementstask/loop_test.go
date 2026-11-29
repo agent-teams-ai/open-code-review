@@ -308,7 +308,7 @@ func TestG5BudgetClientRefusesBeyondTheCeiling(t *testing.T) {
 		t.Fatalf("the refused request still reached the provider: transport served %d", inner.StepCount())
 	}
 	// The reserved slot still accepts the final submission.
-	final := llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}}
+	final := llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}, Tools: []llm.ToolDef{ResultToolDef()}}
 	if _, err := client.CompletionsWithCtx(context.Background(), final); err != nil {
 		t.Fatalf("reserved final slot was refused: %v", err)
 	}
@@ -323,8 +323,8 @@ func TestG5RequestKindsAreClassified(t *testing.T) {
 		req  llm.ChatRequest
 		want string
 	}{
-		{name: "investigation", req: llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", "investigate")}}, want: "investigation"},
-		{name: "final submission", req: llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}}, want: "final_submission"},
+		{name: "investigation", req: llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", "investigate")}, Tools: ToolDefs()}, want: "investigation"},
+		{name: "final submission", req: llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}, Tools: []llm.ToolDef{ResultToolDef()}}, want: "final_submission"},
 		{name: "compression", req: llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("system", compressionSystemPrompt)}}, want: "compression"},
 	}
 	for _, tc := range cases {

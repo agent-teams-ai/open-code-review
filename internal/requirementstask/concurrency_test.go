@@ -54,7 +54,7 @@ func TestConcurrentRequestAdmission(t *testing.T) {
 		t.Fatalf("used=%d attempts=%d", client.Used(), client.Attempts())
 	}
 	// The reserved slot is still available for the final submission.
-	final := llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}}
+	final := llm.ChatRequest{Messages: []llm.Message{llm.NewTextMessage("user", gracePrompt)}, Tools: []llm.ToolDef{ResultToolDef()}}
 	if _, err := client.CompletionsWithCtx(context.Background(), final); err != nil {
 		t.Fatalf("reserved final slot was consumed by investigation: %v", err)
 	}

@@ -475,17 +475,24 @@ func (c *budgetClient) Refusals() []string {
 	return append([]string(nil), c.refusals...)
 }
 
-// requestKind labels a request by the prompt that identifies it. It is derived
-// from the request itself so a new request path cannot be counted as something it
-// is not.
+// requestKind labels a request by the tool set the loop attached to it. The tool
+// set is control flow chosen by llmloop before the request exists: investigation
+// rounds carry the task's tools, the grace round carries only the submission
+// tool, and compression carries none.
+//
+// This replaces matching marker text in the messages. Text is content: an owner
+// requirement, a source file or a tool result can contain the finalization
+// marker, and classifying by it would let that content spend the reserved final
+// request, or make a compression call consume the reserve that guarantees a
+// submission. Nothing a model, a task or a repository can write changes the tool
+// set, so this classification cannot be impersonated.
 func requestKind(req llm.ChatRequest) string {
-	for _, msg := range req.Messages {
-		text, _ := msg.Content.(string)
-		switch {
-		case strings.Contains(text, graceMarker):
+	switch len(req.Tools) {
+	case 0:
+		return "compression"
+	case 1:
+		if req.Tools[0].Function.Name == ToolResult {
 			return "final_submission"
-		case strings.Contains(text, compressionMarker):
-			return "compression"
 		}
 	}
 	return "investigation"
