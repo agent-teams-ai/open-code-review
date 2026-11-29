@@ -39,6 +39,14 @@ const (
 	// StatusRejected means a submission was well-formed JSON but failed
 	// validation against the candidate or evidence contracts.
 	StatusRejected Status = "rejected"
+	// StatusCancelled means the caller's context ended the read. It is not an
+	// absent file and must never be reported as one.
+	StatusCancelled Status = "cancelled"
+	// StatusTimeout means the read hit its deadline.
+	StatusTimeout Status = "timeout"
+	// StatusExecutionFailed means the underlying command or provider failed, so
+	// nothing can be concluded about the source itself.
+	StatusExecutionFailed Status = "execution_failed"
 )
 
 // Inventory is the candidate-authorized source scope: the files a requirements
@@ -180,13 +188,20 @@ func (inv *Inventory) Allows(name string) (Status, bool) {
 // normalizes a model-supplied path to the repository-relative slash form, or
 // reports why it cannot be trusted. Rejecting is the only safe answer for an
 // ambiguous identity: "./a/b", "a/./b" and "a/b" must not name different scopes.
+//
+// The path is never trimmed: Git allows a leading or trailing space in a tracked
+// filename, and trimming would silently turn " hidden.ts" into a different file
+// whose exclusion state is not the one the inventory computed. A path carrying a
+// control byte is refused outright, because it cannot be represented unambiguously
+// in the line-oriented tool output the model reads.
 func normalizePath(name string) (string, error) {
-	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("requirements: empty path")
 	}
-	if strings.ContainsRune(name, 0) {
-		return "", fmt.Errorf("requirements: path contains a NUL byte")
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("requirements: path %q contains a control character that cannot be represented safely", name)
+		}
 	}
 	slashed := strings.ReplaceAll(name, "\\", "/")
 	if path.IsAbs(slashed) || strings.HasPrefix(slashed, "/") {

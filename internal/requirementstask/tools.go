@@ -6,7 +6,9 @@ package requirementstask
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -355,11 +357,17 @@ func (e *Executor) source(ctx context.Context, name string, args map[string]any)
 		e.noteTruncated()
 	}
 	if name == ToolFileRead {
-		if id := e.observe(ctx, prepared, out); id != "" {
+		// The observation suffix is reserved before admission, so the window the
+		// model sees is the window the observation describes. Admitting first and
+		// appending afterwards would let the suffix push the visible source past
+		// the byte limit after the citable range had already been computed.
+		admitted := admit(StatusComplete, out, MaxToolResultBytes-observationReserve)
+		if id := e.observe(ctx, prepared, admitted); id != "" {
 			// The observation id is surfaced with the source window so the model
 			// cites evidence it actually saw instead of inventing an identifier.
-			out = strings.TrimRight(out, "\n") + "\nOBSERVATION: " + id + "\n"
+			return admitted + "\nOBSERVATION: " + id + "\n"
 		}
+		return admitted
 	}
 	return Admit(StatusComplete, out)
 }
@@ -422,7 +430,8 @@ func (e *Executor) gate(name string, args map[string]any) (map[string]any, Statu
 		normalized := make([]any, 0, len(raw))
 		for _, item := range raw {
 			pattern, _ := item.(string)
-			pattern = strings.TrimSpace(pattern)
+			// The pattern is not trimmed: a search aimed at " hidden.ts" must
+			// address that exact path or be refused, never the trimmed one.
 			if pattern == "" {
 				continue
 			}
@@ -448,6 +457,12 @@ func (e *Executor) gate(name string, args map[string]any) (map[string]any, Statu
 
 func scopeMessage(status Status, name string) string {
 	switch status {
+	case StatusCancelled:
+		return name + ": the investigation was cancelled before this source could be read. Nothing is concluded about the file."
+	case StatusTimeout:
+		return name + ": the read hit its deadline. Nothing is concluded about the file."
+	case StatusExecutionFailed:
+		return name + ": the source tool failed. This is an execution failure, not an absence."
 	case StatusExcluded:
 		return name + ": the requested path is tracked but excluded from this investigation (secret-like name, provider directory, or an explicitly excluded source). No content was read."
 	case StatusFailed:
@@ -457,16 +472,42 @@ func scopeMessage(status Status, name string) string {
 	}
 }
 
+// classifyError maps a provider failure onto a status. Typed causes are checked
+// first, before any text matching: a cancelled read is not an absent file, and
+// the native reader's "not found" wording is also used when it wraps a
+// cancellation or a failed command, so matching text alone would misreport both.
 func classifyError(err error) Status {
+	if err == nil {
+		return StatusComplete
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return StatusCancelled
+	case errors.Is(err, context.DeadlineExceeded):
+		return StatusTimeout
+	}
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "context canceled"), strings.Contains(msg, "context deadline exceeded"):
+		// The wrapping provider may only keep the text.
+		if strings.Contains(msg, "deadline") {
+			return StatusTimeout
+		}
+		return StatusCancelled
 	case strings.Contains(msg, "unavailable to managed context"), strings.Contains(msg, "outside repository"):
 		return StatusExcluded
 	case strings.Contains(msg, "not found"), strings.Contains(msg, "does not exist"), strings.Contains(msg, "no such file"):
+		// Git reports a path missing at a revision with exit status 128, so the
+		// reader's own absence wording has to be honoured before the process
+		// failure is considered: otherwise every deleted file would read as a
+		// broken command.
 		return StatusMissing
-	default:
-		return StatusFailed
 	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return StatusExecutionFailed
+	}
+	return StatusFailed
 }
 
 func isNoMatch(out string) bool {
@@ -501,22 +542,91 @@ func (e *Executor) observe(ctx context.Context, args map[string]any, out string)
 		e.revisions[key] = revision
 		e.mu.Unlock()
 	}
-	start, end := 1, 0
-	if v, ok := args["start_line"].(float64); ok && v > 0 {
-		start = int(v)
+	// The citable range is the range of fully rendered lines that were actually
+	// present in the admitted result, never the range the model asked for.
+	window, ok := observedWindow(out)
+	if !ok {
+		return ""
 	}
-	if v, ok := args["end_line"].(float64); ok && v > 0 {
-		end = int(v)
-	}
-	shown := parseShownRange(out, start)
-	if end == 0 || end < shown {
-		end = shown
-	}
-	obs := e.obs.RecordAt(side, norm, revision, start, end, out)
+	obs := e.obs.RecordAt(side, norm, revision, window.start, window.end, out)
 	e.mu.Lock()
 	e.lastObservation = obs.ID
 	e.mu.Unlock()
 	return obs.ID
+}
+
+// observationReserve is the space an observation suffix needs, so it can be
+// subtracted from the admission limit before the result is rendered.
+const observationReserve = len("\nOBSERVATION: obs-0123456789abcdef\n")
+
+// sourceWindow is the range of source lines a tool actually displayed in full.
+type sourceWindow struct {
+	start int
+	end   int
+}
+
+// lineCutMarker is the provider's own mid-line cut marker. A line carrying it
+// was not shown in full, so it is not citable.
+const lineCutMarker = "…[line truncated,"
+
+// observedWindow derives the citable range from the rendered result itself. It
+// fails closed: a truncated suffix, a partially displayed line, or a gap in the
+// numbering ends the citable range at the last fully visible line.
+func observedWindow(out string) (sourceWindow, bool) {
+	body := out
+	if idx := strings.Index(body, "\n[TRUNCATED:"); idx >= 0 {
+		body = body[:idx]
+	}
+	if !strings.HasSuffix(body, "\n") {
+		// The final line was cut mid-render and is not fully visible.
+		if idx := strings.LastIndex(body, "\n"); idx >= 0 {
+			body = body[:idx+1]
+		} else {
+			return sourceWindow{}, false
+		}
+	}
+	window := sourceWindow{}
+	previous := 0
+	for _, line := range strings.Split(body, "\n") {
+		number, ok := renderedLineNumber(line)
+		if !ok {
+			continue
+		}
+		if strings.Contains(line, lineCutMarker) {
+			break
+		}
+		if previous != 0 && number != previous+1 {
+			break
+		}
+		if window.start == 0 {
+			window.start = number
+		}
+		window.end = number
+		previous = number
+	}
+	if window.start == 0 || window.end == 0 {
+		return sourceWindow{}, false
+	}
+	return window, true
+}
+
+// renderedLineNumber reads the provider's "<n>|content" line prefix.
+func renderedLineNumber(line string) (int, bool) {
+	bar := strings.IndexByte(line, '|')
+	if bar <= 0 {
+		return 0, false
+	}
+	number := 0
+	for _, r := range line[:bar] {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		number = number*10 + int(r-'0')
+	}
+	if number <= 0 {
+		return 0, false
+	}
+	return number, true
 }
 
 // parseShownRange reads LINE_RANGE from a file_read result header.

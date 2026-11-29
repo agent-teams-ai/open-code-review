@@ -23,19 +23,42 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
+// runGitRaw runs one read-only git command and returns stdout verbatim. It is
+// used where the output is a structured stream (NUL-delimited paths), so no
+// trimming or line splitting can change a filename.
+func runGitRaw(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return string(out), nil
+}
+
 // listTrackedFiles returns the tracked paths at revision, slash-normalized and
 // sorted, which is the universe the authorized inventory is drawn from.
+//
+// Paths are read as a NUL-delimited stream (-z). Splitting newline-delimited
+// `ls-tree` output cannot represent a filename containing a newline, and trimming
+// each line would silently rename " hidden.ts" to "hidden.ts": the inventory
+// would then exclude a different path than the native search provider can see.
+// Each name is validated by normalizePath, so a path the tools cannot address
+// exactly makes construction fail before any source is disclosed.
 func listTrackedFiles(ctx context.Context, repoDir, revision string) ([]string, error) {
-	out, err := runGit(ctx, repoDir, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "--end-of-options", revision)
+	out, err := runGitRaw(ctx, repoDir, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", "--end-of-options", revision)
 	if err != nil {
 		return nil, fmt.Errorf("requirements: list tracked files at %s: %w", revision, err)
 	}
 	var files []string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			files = append(files, line)
+	for _, name := range strings.Split(out, "\x00") {
+		if name == "" {
+			continue
 		}
+		if _, err := normalizePath(name); err != nil {
+			return nil, fmt.Errorf("requirements: tracked path at %s cannot be addressed exactly: %w", revision, err)
+		}
+		files = append(files, name)
 	}
 	return files, nil
 }
