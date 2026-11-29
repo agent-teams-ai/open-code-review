@@ -74,7 +74,7 @@ jobs:
       # qualification mode, where a missing fixture is a hard failure.
       - name: Qualify the requirements investigator against the frozen fixture
         env:
-          FIXTURE_COMMIT: 1d204fbf155a74761fe6314eb224f4a44b02e148
+          FIXTURE_COMMIT: d9850895e69f058a456dac992959f03b9fe477c5
         run: |
           set -euo pipefail
           tv="$RUNNER_TEMP/task-verification"
@@ -90,6 +90,11 @@ jobs:
           REQUIREMENTS_QUALIFICATION=1 \
             go test -count=1 -race -v -run 'TestP2B' ./internal/requirementstask/ | tee "$RUNNER_TEMP/e2e.log"
           [[ "$(grep -c '^--- PASS: TestP2B' "$RUNNER_TEMP/e2e.log")" -ge 9 ]]
+          # The comparison gate itself is part of the qualification: it must
+          # reject the frozen counterexamples, and it must accept a case whose
+          # frozen expectation is legitimately uncertain.
+          node "$tv/d4/scripts/check-fail-closed.mjs" "$tv/d4/oracle/variants.json"             "$tv/d4/candidates/match.json" "$tv/d4/scripts/compare-results.mjs" "$RUNNER_TEMP/fail-closed"
+          node "$tv/d4/scripts/check-uncertainty.mjs" "$tv/d4/scripts/compare-results.mjs" "$RUNNER_TEMP/uncertainty"
 
       - name: Check native dependencies for reachable vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
