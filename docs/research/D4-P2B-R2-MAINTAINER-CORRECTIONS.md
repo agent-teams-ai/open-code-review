@@ -68,7 +68,13 @@ maintainer acceptance as pending.
 | Fail-closed gate | `node d4/scripts/check-fail-closed.mjs …` | baseline 0, A 1, B 1, C 1 — `PASS` |
 | Format / vet / build | `gofmt -l`, `go vet ./internal/requirementstask/`, `go build ./...` | clean |
 | Repository suite | `go test -count=1 ./...` | 26 packages `ok`; the three pre-existing Windows-only failures (`internal/diff`, `internal/llm`, `internal/tool`) unchanged |
-| CI, fixture-backed | run [46247885993](https://github.com/agent-teams-ai/open-code-review/actions/runs/46247885993), head `7016847` | `success`; the qualification step materialized S1/S2/S3/S7 at `1d204fb` and ran ten `TestP2B*` passes under `-race` in 3.8 s |
+| CI, fixture-backed | run [46250418100](https://github.com/agent-teams-ai/open-code-review/actions/runs/46250418100), head `1bb603e` | `success`; the qualification step materialized S1/S2/S3/S7 at `d985089` and ran all nine `TestP2B*` cases under `-race`, then ran the comparator's fail-closed and uncertainty checks |
+
+Correction: an earlier revision of this table credited the qualification step with
+"ten" `TestP2B` passes, and cited run `46247885993` on `7016847`. The tenth line
+was the shell guard echoed into the captured log; the step defines nine cases and
+nine passed. The row above now cites the run that also exercises the comparator
+gate on the current pin.
 
 CI initially failed for two reasons that the local runs could not see, and both
 were fixed rather than muted: the English-only source check rejected the Unicode
