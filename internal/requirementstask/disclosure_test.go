@@ -66,7 +66,7 @@ func newTwoSided(t *testing.T, baseFiles, headFiles map[string]string, authorize
 		t.Fatalf("finding store: %v", err)
 	}
 	obs := NewObservationLog()
-	exec := newExecutor(ident, inv, registry, obs, store, []Requirement{{ID: "r1", Text: "first"}, {ID: "r2", Text: "second"}})
+	exec := newExecutor("run-test", ident, inv, registry, obs, store, []Requirement{{ID: "r1", Text: "first"}, {ID: "r2", Text: "second"}})
 	return &twoSided{repo: repo, base: base, head: head, ident: ident, inv: inv, exec: exec, store: store, obs: obs, diffs: diffs}
 }
 
@@ -157,7 +157,7 @@ func TestDisclosureAuthorizedBaseReadKeepsBaseIdentity(t *testing.T) {
 	// identity instead of being rebound to head.
 	outcome := f.exec.Execute(context.Background(), "requirements", Call("c2", ToolFinding, map[string]any{
 		"requirement_id": "r1", "path": "svc/handler.go", "observation_id": obs.ID,
-		"start_line": 1, "end_line": 3, "claim": "base revision had v1",
+		"start_line": 1, "end_line": 3, "claim": "base revision had v1", "claim_kind": ClaimSatisfaction,
 	}), nil, "")
 	if status := statusOf(t, outcome.Content); status != StatusComplete {
 		t.Fatalf("base-side finding rejected: %s", outcome.Content)

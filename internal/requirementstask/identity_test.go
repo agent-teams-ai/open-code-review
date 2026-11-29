@@ -26,6 +26,7 @@ func observedDraft(t *testing.T, f *fixture) FindingDraft {
 		StartLine:     observation.StartLine,
 		EndLine:       observation.EndLine,
 		Claim:         "the file declares Run",
+		ClaimKind:     ClaimSatisfaction,
 	}
 }
 
@@ -39,7 +40,7 @@ func requirementsSet(ids ...string) map[string]Requirement {
 
 func TestG3AcceptedFindingBindsToCandidateAndEvidence(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
-	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"))
+	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestG3UnknownObservationIsRejected(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n"}, []string{"src/app.go"})
 	draft := observedDraft(t, f)
 	draft.ObservationID = "obs-0000000000000000"
-	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1")); !errors.Is(err, ErrInvalidEvidence) {
+	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test"); !errors.Is(err, ErrInvalidEvidence) {
 		t.Fatalf("err = %v, want ErrInvalidEvidence", err)
 	}
 }
@@ -70,7 +71,7 @@ func TestG3CitationOutsideTheObservedWindowIsRejected(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
 	draft := observedDraft(t, f)
 	draft.EndLine = draft.EndLine + 50
-	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1")); !errors.Is(err, ErrInvalidEvidence) {
+	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test"); !errors.Is(err, ErrInvalidEvidence) {
 		t.Fatalf("err = %v, want ErrInvalidEvidence", err)
 	}
 }
@@ -83,7 +84,7 @@ func TestG3ObserverMismatchIsRejected(t *testing.T) {
 	draft := observedDraft(t, f)
 	f.call(t, ToolFileRead, map[string]any{"file_path": "src/other.go"})
 	draft.Path = "src/other.go"
-	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1")); !errors.Is(err, ErrInvalidEvidence) {
+	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test"); !errors.Is(err, ErrInvalidEvidence) {
 		t.Fatalf("citing an observation of another path: err = %v, want ErrInvalidEvidence", err)
 	}
 }
@@ -92,7 +93,7 @@ func TestG3UnknownRequirementIsRejected(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n"}, []string{"src/app.go"})
 	draft := observedDraft(t, f)
 	draft.RequirementID = "r9"
-	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1")); !errors.Is(err, ErrUnknownRequirement) {
+	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test"); !errors.Is(err, ErrUnknownRequirement) {
 		t.Fatalf("err = %v, want ErrUnknownRequirement", err)
 	}
 }
@@ -104,14 +105,14 @@ func TestG3UnauthorizedEvidenceIsRejected(t *testing.T) {
 	}, []string{"src/app.go"})
 	draft := observedDraft(t, f)
 	draft.Path = "src/other.go"
-	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1")); err == nil {
+	if _, err := Validate(draft, f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test"); err == nil {
 		t.Fatal("evidence outside the inventory must be rejected")
 	}
 }
 
 func TestG3MismatchedCandidateIsRejected(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
-	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"))
+	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,14 +127,14 @@ func TestG3MismatchedCandidateIsRejected(t *testing.T) {
 	// the observation it cites belongs to this run, but the candidate does not.
 	otherDraft := observedDraft(t, f)
 	otherDraft.ObservationID = "obs-does-not-exist"
-	if _, err := Validate(otherDraft, other, f.inv, f.obs, requirementsSet("r1")); err == nil {
+	if _, err := Validate(otherDraft, other, f.inv, f.obs, requirementsSet("r1"), "run-test"); err == nil {
 		t.Fatal("a draft with no observation must not validate against any candidate")
 	}
 }
 
 func TestG3ChangedSourceRevisionCannotInheritThePriorResult(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
-	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"))
+	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestG3ChangedSourceRevisionCannotInheritThePriorResult(t *testing.T) {
 
 func TestG3RecomputedFindingUnderNewRevisionGetsANewIdentity(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
-	first, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"))
+	first, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestG3RecomputedFindingUnderNewRevisionGetsANewIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec2 := newExecutor(ident2, inv2, registryFor(t, ident2, inv2), NewObservationLog(), f.store, []Requirement{{ID: "r1"}})
+	exec2 := newExecutor("run-test", ident2, inv2, registryFor(t, ident2, inv2), NewObservationLog(), f.store, []Requirement{{ID: "r1"}})
 	outcome := exec2.Execute(ctx, "requirements", Call("c", ToolFileRead, map[string]any{"file_path": "src/app.go"}), nil, "")
 	obs2, ok := exec2.obs.Get(observationIDFrom(t, outcome.Content))
 	if !ok {
@@ -177,8 +178,8 @@ func TestG3RecomputedFindingUnderNewRevisionGetsANewIdentity(t *testing.T) {
 	}
 	second, err := Validate(FindingDraft{
 		RequirementID: "r1", Path: "src/app.go", ObservationID: obs2.ID,
-		StartLine: obs2.StartLine, EndLine: obs2.EndLine, Claim: "extended",
-	}, ident2, inv2, exec2.obs, requirementsSet("r1"))
+		StartLine: obs2.StartLine, EndLine: obs2.EndLine, Claim: "extended", ClaimKind: ClaimSatisfaction,
+	}, ident2, inv2, exec2.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestG3RecomputedFindingUnderNewRevisionGetsANewIdentity(t *testing.T) {
 
 func TestG3DuplicateFindingIsRejectedByTheStore(t *testing.T) {
 	f := newFixture(t, map[string]string{"src/app.go": "package app\n\nfunc Run() {}\n"}, []string{"src/app.go"})
-	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"))
+	finding, err := Validate(observedDraft(t, f), f.ident, f.inv, f.obs, requirementsSet("r1"), "run-test")
 	if err != nil {
 		t.Fatal(err)
 	}

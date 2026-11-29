@@ -98,7 +98,7 @@ func concurrentFixture(t *testing.T, files int) (*Executor, *ObservationLog, *Fi
 		t.Fatal(err)
 	}
 	obs := NewObservationLog()
-	return newExecutor(ident, inv, registry, obs, store, requirements), obs, store, head, repo
+	return newExecutor("run-test", ident, inv, registry, obs, store, requirements), obs, store, head, repo
 }
 
 func TestConcurrentFindingAcceptance(t *testing.T) {
@@ -127,7 +127,7 @@ func TestConcurrentFindingAcceptance(t *testing.T) {
 				"observation_id": ids[index],
 				"start_line":     1,
 				"end_line":       3,
-				"claim":          "concurrent acceptance",
+				"claim":          "concurrent acceptance", "claim_kind": ClaimSatisfaction,
 			}), nil, "")
 			if statusOf(t, outcome.Content) == StatusComplete {
 				accepted.Add(1)
@@ -174,7 +174,7 @@ func TestConcurrentDuplicateSubmissionStoresOnce(t *testing.T) {
 				"observation_id": observation,
 				"start_line":     1,
 				"end_line":       3,
-				"claim":          "the same finding submitted concurrently",
+				"claim":          "the same finding submitted concurrently", "claim_kind": ClaimSatisfaction,
 			}), nil, "")
 			if statusOf(t, outcome.Content) == StatusComplete {
 				accepted.Add(1)

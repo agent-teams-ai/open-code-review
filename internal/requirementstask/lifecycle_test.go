@@ -371,7 +371,7 @@ func TestExecutionFailureRetainsFindings(t *testing.T) {
 		case 1:
 			return ToolCallResponse(Call("finding", ToolFinding, map[string]any{
 				"requirement_id": "r1", "path": "svc/main.go", "observation_id": lastObservationID(req.Messages),
-				"start_line": 1, "end_line": 3, "claim": "the value is ordinary",
+				"start_line": 1, "end_line": 3, "claim": "the value is ordinary", "claim_kind": ClaimSatisfaction,
 			})), nil
 		default:
 			return nil, errors.New("provider transport failed")
@@ -412,7 +412,7 @@ func TestCancellationIsDistinctAndKeepsFindings(t *testing.T) {
 			cancel()
 			return ToolCallResponse(Call("finding", ToolFinding, map[string]any{
 				"requirement_id": "r1", "path": "svc/main.go", "observation_id": lastObservationID(req.Messages),
-				"start_line": 1, "end_line": 3, "claim": "the value is ordinary",
+				"start_line": 1, "end_line": 3, "claim": "the value is ordinary", "claim_kind": ClaimSatisfaction,
 			})), nil
 		default:
 			return ToolCallResponse(Call("result", ToolResult, map[string]any{"summary": "done"})), nil
@@ -461,7 +461,7 @@ func TestFindingsAreDurableBeforeTheNextRequest(t *testing.T) {
 		case 1:
 			return ToolCallResponse(Call("finding", ToolFinding, map[string]any{
 				"requirement_id": "r1", "path": "svc/main.go", "observation_id": lastObservationID(req.Messages),
-				"start_line": 1, "end_line": 3, "claim": "the value is ordinary",
+				"start_line": 1, "end_line": 3, "claim": "the value is ordinary", "claim_kind": ClaimSatisfaction,
 			})), nil
 		default:
 			return ToolCallResponse(Call("result", ToolResult, map[string]any{"summary": "done"})), nil

@@ -147,7 +147,7 @@ func TestG2SymlinkIsNotAnEscape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := newExecutor(ident, inv, registryFor(t, ident, inv), NewObservationLog(), store, []Requirement{{ID: "r1"}})
+	exec := newExecutor("run-test", ident, inv, registryFor(t, ident, inv), NewObservationLog(), store, []Requirement{{ID: "r1"}})
 	outcome := exec.Execute(ctx, "requirements", Call("c", ToolFileRead, map[string]any{"file_path": "link.go"}), nil, "")
 	if strings.Contains(outcome.Content, "func Run()") {
 		t.Fatalf("symlink read followed its target:\n%s", outcome.Content)
@@ -192,7 +192,7 @@ func TestG2StaleRevisionReadIsMissingNotAbsentEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := newExecutor(ident, inv, registryFor(t, ident, inv), NewObservationLog(), store, []Requirement{{ID: "r1"}})
+	exec := newExecutor("run-test", ident, inv, registryFor(t, ident, inv), NewObservationLog(), store, []Requirement{{ID: "r1"}})
 	outcome := exec.Execute(ctx, "requirements", Call("c", ToolFileRead, map[string]any{"file_path": "src/app.go"}), nil, "")
 	if got := statusOf(t, outcome.Content); got != StatusMissing {
 		t.Fatalf("read of a deleted source: status = %s, want missing\n%s", got, outcome.Content)

@@ -108,7 +108,7 @@ func newFixture(t *testing.T, files map[string]string, authorized []string) *fix
 	}
 	registry := registryFor(t, ident, inv)
 	obs := NewObservationLog()
-	exec := newExecutor(ident, inv, registry, obs, store, []Requirement{{ID: "r1", Text: "first"}, {ID: "r2", Text: "second"}})
+	exec := newExecutor("run-test", ident, inv, registry, obs, store, []Requirement{{ID: "r1", Text: "first"}, {ID: "r2", Text: "second"}})
 	return &fixture{repo: repo, head: head, ident: ident, inv: inv, exec: exec, store: store, obs: obs}
 }
 

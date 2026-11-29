@@ -89,10 +89,34 @@ type Coverage struct {
 	NarrowerThanRepository bool `json:"narrower_than_repository"`
 }
 
+// effectiveKind resolves the v1 default: a requirement with no kind is mandatory.
+func effectiveKind(kind string) string {
+	if kind == "" {
+		return KindMandatory
+	}
+	return kind
+}
+
+// Clause policy, versioned as ocr.requirements-clauses/v1.
+//
+// A composite obligation is one mandatory parent with one level of mandatory or
+// optional clauses. Nesting deeper than one level is refused, because a parent
+// that aggregates a child which itself aggregates grandchildren has no single
+// honest status to report. An optional parent may only carry optional clauses:
+// a mandatory clause under an optional parent would silently promote advice into
+// an obligation, which is exactly the reinterpretation this task forbids. The
+// combinations that are accepted are settled as follows:
+//
+//	optional parent, optional clauses   -> parent is optional_improvement
+//	mandatory parent, optional clause   -> clause is optional_improvement and is
+//	                                       ignored when the parent aggregates
+//	mandatory parent, mandatory clauses -> parent aggregates those clauses
+const ClausePolicyVersion = "ocr.requirements-clauses/v1"
+
 // freezeIntent validates the requirement set and records where each obligation
 // came from. It fails closed: a requirement with no provenance, a clause whose
-// parent does not exist, or an optional item marked mandatory is a construction
-// error, not something to guess about.
+// parent does not exist, an illegal nesting combination, or an unknown kind or
+// source is a construction error, not something to guess about.
 func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (IntentRecord, error) {
 	record := IntentRecord{FrozenAt: now.UTC().Format(time.RFC3339)}
 	if strings.TrimSpace(ownerText) != "" {
@@ -129,15 +153,26 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 			return IntentRecord{}, fmt.Errorf("requirements: requirement %s has unknown source %q", req.ID, req.Source)
 		}
 	}
+	parents := make(map[string]Requirement, len(requirements))
+	for _, req := range requirements {
+		parents[req.ID] = req
+	}
 	for _, req := range requirements {
 		if req.ClauseOf == "" {
 			continue
 		}
-		if !seen[req.ClauseOf] {
+		parent, ok := parents[req.ClauseOf]
+		if !ok {
 			return IntentRecord{}, fmt.Errorf("requirements: clause %s names unknown parent %q", req.ID, req.ClauseOf)
 		}
 		if req.ClauseOf == req.ID {
 			return IntentRecord{}, fmt.Errorf("requirements: clause %s is its own parent", req.ID)
+		}
+		if parent.ClauseOf != "" {
+			return IntentRecord{}, fmt.Errorf("requirements: clause %s nests deeper than one level (%s is itself a clause of %s)", req.ID, parent.ID, parent.ClauseOf)
+		}
+		if effectiveKind(parent.Kind) == KindOptional && effectiveKind(req.Kind) == KindMandatory {
+			return IntentRecord{}, fmt.Errorf("requirements: clause %s is mandatory under optional parent %s; an optional improvement cannot acquire a mandatory clause", req.ID, parent.ID)
 		}
 	}
 	for _, req := range requirements {
@@ -175,14 +210,21 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 //
 //	optional        -> optional_improvement   (never a violation)
 //	ambiguous       -> ambiguous              (never a violation)
-//	violation claim -> confirmed_violation
-//	declared lack   -> insufficient_evidence
+//	violation claim -> confirmed_violation     (a demonstrated fact)
+//	declared lack   -> insufficient_evidence  (the run's own last word)
 //	supported claim -> supported_satisfaction
 //	otherwise       -> unassessed
 //
-// A parent requirement aggregates its clauses: one violated clause makes the
-// parent violated, otherwise an unresolved clause keeps the parent unresolved
-// rather than collapsing everything into one summary.
+// The order encodes the two precedence rules that matter. A violation is never
+// erased by a later declaration, because the declaration is about proof and the
+// violation is about observed behaviour. A final insufficient declaration does
+// override an earlier satisfaction, because "I could not establish this" is the
+// run's considered conclusion about evidence it had already collected; the
+// accepted finding stays in Findings and in the durable store as history.
+//
+// A parent requirement aggregates its clauses: a direct violation of the parent
+// is preserved even when every clause is satisfied, and otherwise one resolved
+// clause cannot conceal another clause that stayed unresolved.
 func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insufficient map[string]string) {
 	settle := func(status *RequirementStatus, examined bool) {
 		switch {
@@ -192,11 +234,11 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 			status.Status = StatusAmbiguous
 		case status.violation:
 			status.Status = StatusViolated
-		case examined:
-			status.Status = StatusSupported
 		case insufficient[status.ID] != "":
 			status.Status = StatusInsufficient
 			status.Reason = insufficient[status.ID]
+		case examined:
+			status.Status = StatusSupported
 		default:
 			status.Status = StatusUnassessed
 		}
@@ -217,13 +259,25 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 		if status.ClauseOf != "" {
 			continue
 		}
+		if status.Kind == KindOptional {
+			// An optional parent is advice, never an obligation to aggregate.
+			settle(status, len(status.Findings) > 0)
+			continue
+		}
 		var children []string
+		mandatoryChildren := 0
 		for _, other := range order {
 			if reqs[other].ClauseOf == id {
 				children = append(children, other)
+				if reqs[other].Kind != KindOptional {
+					mandatoryChildren++
+				}
 			}
 		}
-		if len(children) == 0 {
+		if len(children) == 0 || mandatoryChildren == 0 {
+			// No mandatory clause to aggregate: the parent is settled on its own
+			// evidence, exactly like a leaf. Optional clauses are still reported.
+			status.Clauses = children
 			settle(status, len(status.Findings) > 0)
 			continue
 		}
@@ -231,6 +285,9 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 		anyViolation, unresolved := false, ""
 		for _, childID := range children {
 			child := reqs[childID]
+			if child.Kind == KindOptional {
+				continue
+			}
 			if child.Status == StatusViolated {
 				anyViolation = true
 			}
@@ -244,9 +301,9 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 		switch {
 		case status.Ambiguity != "":
 			status.Status = StatusAmbiguous
-		case anyViolation:
+		case status.violation, anyViolation:
 			status.Status = StatusViolated
-		case unresolved == StatusUnassessed && insufficient[id] != "":
+		case insufficient[id] != "":
 			status.Status = StatusInsufficient
 			status.Reason = insufficient[id]
 		case unresolved != "":

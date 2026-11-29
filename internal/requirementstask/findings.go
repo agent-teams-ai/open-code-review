@@ -34,6 +34,10 @@ var (
 	// ErrUnknownRequirement means the finding names a requirement the run does not
 	// track.
 	ErrUnknownRequirement = errors.New("requirements: unknown requirement")
+	// ErrMissingClaimKind means a current submission did not say whether it is
+	// claiming satisfaction or a violation. Defaulting it to satisfaction would
+	// turn an unlabelled note into a verdict, so it is refused instead.
+	ErrMissingClaimKind = errors.New("requirements: claim_kind is required (satisfaction or violation)")
 	// ErrOptionalViolation means a violation was claimed for an optional item,
 	// which is advice and not an obligation.
 	ErrOptionalViolation = errors.New("requirements: an optional improvement cannot be violated")
@@ -48,6 +52,12 @@ type Finding struct {
 	SchemaVersion string `json:"schema_version"`
 	ID            string `json:"id"`
 	CandidateID   string `json:"candidate_id"`
+	// RunID is the investigation this finding belongs to. A store directory can
+	// be reused by several runs (the CLI keeps one artifact directory), so a
+	// finding without this run's id is another run's evidence and is never
+	// imported into this result. A v1 record has no run id and is therefore
+	// history, not a current finding.
+	RunID         string `json:"run_id,omitempty"`
 	RequirementID string `json:"requirement_id"`
 	Path          string `json:"path"`
 	// Side is the revision side the cited evidence was read from: new (head) or
@@ -82,16 +92,17 @@ type FindingDraft struct {
 // Validate binds a draft to the run's candidate, inventory and observations. It
 // fails closed: an ambiguous or mismatched identity is rejected rather than
 // coerced into the nearest plausible value.
-func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]Requirement) (Finding, error) {
+func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]Requirement, runID string) (Finding, error) {
 	spec, ok := reqs[draft.RequirementID]
 	if !ok {
 		return Finding{}, fmt.Errorf("%w: %q", ErrUnknownRequirement, draft.RequirementID)
 	}
 	kind := draft.ClaimKind
-	if kind == "" {
-		// A v1 submission has no claim kind. Its finding was a resolution, so it
-		// reads as a satisfaction rather than being rejected outright.
-		kind = ClaimSatisfaction
+	if strings.TrimSpace(kind) == "" {
+		// Current submissions must state the claim kind. Historical v1 records
+		// are decoded as satisfactions in FindingStore.read, which is the only
+		// place legacy compatibility is allowed to apply.
+		return Finding{}, ErrMissingClaimKind
 	}
 	switch kind {
 	case ClaimSatisfaction:
@@ -135,9 +146,9 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 		return Finding{}, fmt.Errorf("%w: base-side evidence cited but the candidate has no base", ErrStaleSource)
 	}
 
-	id := findingID(ident.Digest, draft.RequirementID, norm, observation, kind)
+	id := findingID(runID, ident.Digest, draft.RequirementID, norm, observation, kind)
 	return Finding{
-		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest,
+		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest, RunID: runID,
 		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side, Revision: observation.Revision,
 		ObservationID: observation.ID, EvidenceSHA: observation.ContentSHA,
 		StartLine: draft.StartLine, EndLine: draft.EndLine, Claim: strings.TrimSpace(draft.Claim),
@@ -148,8 +159,8 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 // findingID is derived from the candidate, the requirement, the path and the
 // observed evidence — not from the claim text, so a reworded duplicate of the
 // same evidence is still the same finding identity.
-func findingID(candidateID, requirementID, path string, obs Observation, claimKind string) string {
-	return "find-" + shortHash(candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA, claimKind)
+func findingID(runID, candidateID, requirementID, path string, obs Observation, claimKind string) string {
+	return "find-" + shortHash(runID, candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA, claimKind)
 }
 
 // CheckFresh verifies a stored finding against the current repository state. This
@@ -310,5 +321,32 @@ func (s *FindingStore) read(path string) (Finding, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return Finding{}, fmt.Errorf("requirements: corrupt finding %s: %w", filepath.Base(path), err)
 	}
+	// Legacy decode, restricted to records read back from disk: a v1 finding
+	// predates claim kinds and meant a resolution, and one that predates run ids
+	// belongs to no current run (RunID stays empty).
+	if f.ClaimKind == "" {
+		f.ClaimKind = ClaimSatisfaction
+	}
 	return f, nil
+}
+
+// ListRun returns only the findings that belong to runID. Records from another
+// run, and legacy records with no run id, stay on disk untouched but are not
+// part of this result: reusing an artifact directory must not import a previous
+// investigation's conclusions.
+func (s *FindingStore) ListRun(runID string) ([]Finding, error) {
+	all, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	if runID == "" {
+		return nil, fmt.Errorf("requirements: run id is empty")
+	}
+	out := make([]Finding, 0, len(all))
+	for _, finding := range all {
+		if finding.RunID == runID {
+			out = append(out, finding)
+		}
+	}
+	return out, nil
 }

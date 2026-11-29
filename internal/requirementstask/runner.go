@@ -5,6 +5,8 @@ package requirementstask
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -88,8 +90,11 @@ type Request struct {
 // partial one that stopped on the request budget with accepted findings intact;
 // StopCause names the single fact that ended it.
 type Result struct {
-	SchemaVersion string   `json:"schema_version"`
-	Status        string   `json:"status"`
+	SchemaVersion string `json:"schema_version"`
+	// RunID is this investigation's own identity. Only findings carrying it are
+	// reported, so a reused artifact directory cannot merge two runs.
+	RunID  string `json:"run_id"`
+	Status string `json:"status"`
 	StopCause     string   `json:"stop_cause"`
 	Identity      Identity `json:"candidate"`
 	// Intent is the frozen interpretation the run started with, and Coverage is
@@ -138,6 +143,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 
+	runID, err := newRunID()
+	if err != nil {
+		return Result{}, err
+	}
+
 	identity, err := ResolveIdentity(ctx, req.RepoDir, req.Base, req.Head)
 	if err != nil {
 		return Result{}, err
@@ -156,7 +166,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	obs := NewObservationLog()
-	executor := newExecutor(identity, inventory, registry, obs, req.Store, requirements)
+	executor := newExecutor(runID, identity, inventory, registry, obs, req.Store, requirements)
 	client := &budgetClient{inner: req.Client, max: req.MaxRequests}
 
 	maxContextTokens := req.MaxContextTokens
@@ -206,6 +216,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	executor.finalize()
 	result := Result{
 		SchemaVersion:   SchemaVersionV2,
+		RunID:           runID,
 		Identity:        identity,
 		Intent:          intent,
 		MaxRequests:     req.MaxRequests,
@@ -216,7 +227,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		Requirements:    executor.requirementStatuses(),
 		Rejected:        executor.rejectedReasons(),
 	}
-	findings, listErr := req.Store.List()
+	findings, listErr := req.Store.ListRun(runID)
 	if listErr != nil {
 		runErr = errors.Join(runErr, listErr)
 	}
@@ -254,6 +265,17 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	result.Decision = decisionText(result.Requirements, result.StopCause)
 	return result, runErr
+}
+
+// newRunID mints the run boundary. It is random rather than derived from the
+// candidate or the clock so two runs over the same candidate in the same second
+// still cannot share a namespace.
+func newRunID() (string, error) {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("requirements: mint run id: %w", err)
+	}
+	return "run-" + hex.EncodeToString(buf[:]), nil
 }
 
 // unresolvedReason states why an unresolved requirement stayed unresolved

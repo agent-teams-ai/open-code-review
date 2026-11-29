@@ -46,6 +46,7 @@ func submitFindingFromObservation(req llm.ChatRequest) llm.ToolCall {
 		"start_line":     1,
 		"end_line":       endLine,
 		"claim":          "the file declares Run",
+		"claim_kind":     ClaimSatisfaction,
 	})
 }
 

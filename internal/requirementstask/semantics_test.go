@@ -31,7 +31,7 @@ func TestPerClauseCompositionKeepsViolationAndOpenClauseTogether(t *testing.T) {
 		t.Fatalf("freeze: %v", err)
 	}
 
-	exec := newExecutor(Identity{Digest: "cand-x", Head: "head"}, &Inventory{}, nil, nil, nil, reqs)
+	exec := newExecutor("run-test", Identity{Digest: "cand-x", Head: "head"}, &Inventory{}, nil, nil, nil, reqs)
 	// R1.1 and R1.3 are supported; R1.2 has no evidence and is declared
 	// insufficient. The composite must keep both facts.
 	for _, id := range []string{"R1.1", "R1.3"} {
@@ -64,7 +64,7 @@ func TestParentWithViolatedClauseIsViolated(t *testing.T) {
 		{ID: "R1.1", Text: "re-armed", ClauseOf: "R1", Source: SourceOwnerStated},
 		{ID: "R1.2", Text: "admissible", ClauseOf: "R1", Source: SourceOwnerStated},
 	})
-	exec := newExecutor(Identity{Digest: "cand-x"}, &Inventory{}, nil, nil, nil, reqs)
+	exec := newExecutor("run-test", Identity{Digest: "cand-x"}, &Inventory{}, nil, nil, nil, reqs)
 	exec.reqs["R1.1"].assess(Finding{ID: "find-a", RequirementID: "R1.1", ClaimKind: ClaimSatisfaction})
 	exec.reqs["R1.2"].assess(Finding{ID: "find-b", RequirementID: "R1.2", ClaimKind: ClaimViolation})
 	exec.finalize()
@@ -86,7 +86,7 @@ func TestOptionalRequirementCannotBeViolated(t *testing.T) {
 	}
 	draft := FindingDraft{RequirementID: "R4", Path: "src/app.go", ObservationID: "obs-1",
 		StartLine: 1, EndLine: 1, Claim: "no counter", ClaimKind: ClaimViolation}
-	_, err := Validate(draft, Identity{Digest: "cand"}, &Inventory{}, NewObservationLog(), reqs)
+	_, err := Validate(draft, Identity{Digest: "cand"}, &Inventory{}, NewObservationLog(), reqs, "run-test")
 	if !errors.Is(err, ErrOptionalViolation) {
 		t.Fatalf("err = %v, want ErrOptionalViolation", err)
 	}
@@ -99,11 +99,11 @@ func TestAmbiguousRequirementStaysAmbiguous(t *testing.T) {
 	}
 	draft := FindingDraft{RequirementID: "R5", Path: "src/app.go", ObservationID: "obs-1",
 		StartLine: 1, EndLine: 1, Claim: "sweep takes 40ms", ClaimKind: ClaimViolation}
-	if _, err := Validate(draft, Identity{Digest: "cand"}, &Inventory{}, NewObservationLog(), reqs); !errors.Is(err, ErrAmbiguousViolation) {
+	if _, err := Validate(draft, Identity{Digest: "cand"}, &Inventory{}, NewObservationLog(), reqs, "run-test"); !errors.Is(err, ErrAmbiguousViolation) {
 		t.Fatalf("violation of an ambiguous requirement: err = %v", err)
 	}
 
-	exec := newExecutor(Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, []Requirement{
+	exec := newExecutor("run-test", Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, []Requirement{
 		{ID: "R5", Text: "sweeps stay cheap", Source: SourceOwnerStated, Ambiguous: "'cheap' is not quantified"},
 	})
 	exec.reqs["R5"].assess(Finding{ID: "find-s", RequirementID: "R5", ClaimKind: ClaimSatisfaction})
@@ -134,7 +134,7 @@ func TestProvenanceIsRequiredForDerivedRequirements(t *testing.T) {
 
 func TestSatisfactionAndViolationAreDifferentFacts(t *testing.T) {
 	reqs := sortRequirements([]Requirement{{ID: "R1", Text: "rollover", Source: SourceOwnerStated}})
-	exec := newExecutor(Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, reqs)
+	exec := newExecutor("run-test", Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, reqs)
 	exec.reqs["R1"].assess(Finding{ID: "find-1", RequirementID: "R1", ClaimKind: ClaimSatisfaction})
 	exec.reqs["R1"].assess(Finding{ID: "find-2", RequirementID: "R1", ClaimKind: ClaimViolation})
 	exec.finalize()
@@ -149,7 +149,7 @@ func TestSatisfactionAndViolationAreDifferentFacts(t *testing.T) {
 
 func TestNoEvidenceIsUnassessedNotViolatedAndNotInsufficient(t *testing.T) {
 	reqs := sortRequirements([]Requirement{{ID: "R1", Text: "rollover", Source: SourceOwnerStated}})
-	exec := newExecutor(Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, reqs)
+	exec := newExecutor("run-test", Identity{Digest: "cand"}, &Inventory{}, nil, nil, nil, reqs)
 	exec.finalize()
 	status := exec.reqs["R1"]
 	if status.Status != StatusUnassessed {

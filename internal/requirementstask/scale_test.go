@@ -134,7 +134,7 @@ func measureScale(t *testing.T, size int) scaleReceipt {
 	if err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	exec := newExecutor(identity, inventory, registry, NewObservationLog(), newStore(t), []Requirement{
+	exec := newExecutor("run-test", identity, inventory, registry, NewObservationLog(), newStore(t), []Requirement{
 		{ID: "r1", Text: "the target constant"}, {ID: "r2", Text: "the absent constant"},
 	})
 

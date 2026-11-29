@@ -233,6 +233,9 @@ func runeBoundary(s string, cut int) int {
 // model-supplied path becomes source access, so scope checks live here and run
 // before any provider is invoked.
 type Executor struct {
+	// runID scopes every finding this run accepts. A store directory may be
+	// shared with earlier runs, and their evidence is not this run's evidence.
+	runID     string
 	identity  Identity
 	inventory *Inventory
 	registry  *tool.Registry
@@ -267,9 +270,9 @@ type Executor struct {
 	refusals  int
 }
 
-func newExecutor(identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
+func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
 	e := &Executor{
-		identity: identity, inventory: inv, registry: reg, obs: obs, store: store, head: identity.Head,
+		runID: runID, identity: identity, inventory: inv, registry: reg, obs: obs, store: store, head: identity.Head,
 		reqs:      make(map[string]*RequirementStatus, len(reqs)),
 		specs:     make(map[string]Requirement, len(reqs)),
 		revisions: make(map[string]string), insufficient: make(map[string]string),
@@ -547,7 +550,7 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 		specs[id] = spec
 	}
 	e.mu.Unlock()
-	finding, err := Validate(draft, e.identity, e.inventory, e.obs, specs)
+	finding, err := Validate(draft, e.identity, e.inventory, e.obs, specs, e.runID)
 	if err != nil {
 		e.mu.Lock()
 		e.rejected = append(e.rejected, err.Error())
