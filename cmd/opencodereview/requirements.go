@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -34,7 +36,8 @@ func init() {
 	flags.String("base", "", "base commit of the candidate")
 	flags.String("head", "HEAD", "head commit of the candidate")
 	flags.StringArray("candidate", nil, "authorized source path (repeatable); nothing outside this list is readable")
-	flags.StringArray("requirement", nil, "requirement as id=text (repeatable)")
+	flags.StringArray("requirement", nil, "requirement as id=text (repeatable); loses structured provenance, prefer --task-file")
+	flags.String("task-file", "", "JSON task with owner_text and structured requirements (experimental)")
 	flags.Int("max-requests", 4, "total model requests admitted, final submission included")
 	flags.String("out", "", "artifact directory for findings and result.json")
 	flags.Int("max-completion-tokens", 0, "per-request output ceiling; 0 keeps the native 2048")
@@ -62,6 +65,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	head, _ := flags.GetString("head")
 	candidates, _ := flags.GetStringArray("candidate")
 	requirementFlags, _ := flags.GetStringArray("requirement")
+	taskFile, _ := flags.GetString("task-file")
 	maxRequests, _ := flags.GetInt("max-requests")
 	out, _ := flags.GetString("out")
 	offlineFake, _ := flags.GetBool("offline-fake")
@@ -97,7 +101,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	if len(candidates) == 0 {
 		return fmt.Errorf("--candidate is required: the authorized source inventory must be declared explicitly")
 	}
-	requirements, err := parseRequirements(requirementFlags)
+	ownerText, requirements, err := loadRequirements(taskFile, requirementFlags)
 	if err != nil {
 		return err
 	}
@@ -130,6 +134,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 		RepoDir:             absRepo,
 		Base:                base,
 		Head:                head,
+		OwnerText:           ownerText,
 		Requirements:        requirements,
 		AuthorizedFiles:     candidates,
 		MaxRequests:         maxRequests,
@@ -193,6 +198,71 @@ func validateLoopbackEndpoint(rawURL string) error {
 	default:
 		return fmt.Errorf("--llm-url host %q is not loopback; the experimental path may only reach the bounded proxy", parsed.Hostname())
 	}
+}
+
+// taskFile is the frozen task document: the owner's text plus the structured
+// requirements interpreted from it. It is the only seam that preserves clause
+// relationships, optionality, ambiguity and provenance; `--requirement id=text`
+// remains for ad-hoc use and carries none of that.
+// Top-level extras (id, frozen_at, base_contracts, candidate_repository) are part
+// of the frozen task document and are carried by the research manifest, so they are
+// tolerated here. Requirement fields are decoded strictly: an unknown key there would
+// silently drop structure the interpretation is supposed to preserve.
+type taskFile struct {
+	OwnerText    string            `json:"owner_text"`
+	Requirements []json.RawMessage `json:"requirements"`
+}
+
+// loadRequirements resolves exactly one requirement source. Supplying both is
+// refused rather than merged: a bit of structure from one file and a bit from
+// flags would produce an interpretation nobody wrote down.
+func loadRequirements(taskPath string, flags []string) (string, []requirementstask.Requirement, error) {
+	if strings.TrimSpace(taskPath) != "" {
+		if len(flags) > 0 {
+			return "", nil, fmt.Errorf("--task-file and --requirement are alternatives; supplying both would merge two interpretations")
+		}
+		return parseTaskFile(taskPath)
+	}
+	requirements, err := parseRequirements(flags)
+	return "", requirements, err
+}
+
+func parseTaskFile(taskPath string) (string, []requirementstask.Requirement, error) {
+	raw, err := os.ReadFile(taskPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("read --task-file: %w", err)
+	}
+	var file taskFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return "", nil, fmt.Errorf("parse --task-file %s: %w", taskPath, err)
+	}
+	ownerText := strings.TrimSpace(file.OwnerText)
+	if ownerText == "" {
+		return "", nil, fmt.Errorf("--task-file %s has no owner_text: the task must carry the owner's own words", taskPath)
+	}
+	if len(file.Requirements) == 0 {
+		return "", nil, fmt.Errorf("--task-file %s has no requirements", taskPath)
+	}
+	requirements := make([]requirementstask.Requirement, 0, len(file.Requirements))
+	seen := make(map[string]bool, len(file.Requirements))
+	for index, rawRequirement := range file.Requirements {
+		var requirement requirementstask.Requirement
+		strict := json.NewDecoder(bytes.NewReader(rawRequirement))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&requirement); err != nil {
+			return "", nil, fmt.Errorf("--task-file %s requirement %d: %w", taskPath, index+1, err)
+		}
+		id, text := strings.TrimSpace(requirement.ID), strings.TrimSpace(requirement.Text)
+		if id == "" || text == "" {
+			return "", nil, fmt.Errorf("--task-file %s has a requirement with an empty id or text", taskPath)
+		}
+		if seen[id] {
+			return "", nil, fmt.Errorf("--task-file %s declares requirement %q twice", taskPath, id)
+		}
+		seen[id] = true
+		requirements = append(requirements, requirement)
+	}
+	return ownerText, requirements, nil
 }
 
 // parseRequirements parses id=text pairs, refusing duplicates so a requirement

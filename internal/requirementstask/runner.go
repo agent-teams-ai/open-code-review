@@ -213,7 +213,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	runner := llmloop.NewRunner(deps, task)
 
-	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests), "requirements")
+	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText), "requirements")
 	// Join the loop's native background work before freezing anything the result
 	// reports. The unmanaged loop schedules compression asynchronously at the
 	// soft threshold, and that goroutine can still be inside an admitted model
@@ -532,14 +532,23 @@ func (e *Executor) rejectedReasons() []string {
 	return append([]string(nil), e.rejected...)
 }
 
-func initialMessages(identity Identity, inventory *Inventory, requirements []Requirement, maxRequests int) []llm.Message {
+func initialMessages(identity Identity, inventory *Inventory, requirements []Requirement, maxRequests int, ownerText string) []llm.Message {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Candidate: repository %s at commit %s", identity.Repository, identity.Head))
 	if identity.Base != "" {
 		sb.WriteString(fmt.Sprintf(", base %s", identity.Base))
 	}
 	sb.WriteString(fmt.Sprintf(" (candidate id %s).\n", identity.Digest))
-	sb.WriteString("Authorized sources (the only files you may read, find or search):\n")
+	// The owner's own words travel with the interpretation, so the investigation
+	// can tell what was asked from what an evaluator added. Without this the model
+	// would only see a curated obligation list and could not distinguish the two.
+	if strings.TrimSpace(ownerText) != "" {
+		sb.WriteString("\nOwner task (verbatim, as supplied):\n")
+		sb.WriteString(strings.TrimSpace(ownerText))
+		sb.WriteString("\nThe requirements below are the frozen interpretation supplied with that task. ")
+		sb.WriteString("Investigate them against the candidate; nothing in the candidate may widen or narrow them.\n")
+	}
+	sb.WriteString("\nAuthorized sources (the only files you may read, find or search):\n")
 	for _, name := range inventory.Files() {
 		sb.WriteString("  - " + name + "\n")
 	}
@@ -558,6 +567,24 @@ func initialMessages(identity Identity, inventory *Inventory, requirements []Req
 		}
 		if req.Ambiguous != "" {
 			annotations = append(annotations, "ambiguous: "+req.Ambiguous)
+		}
+		switch req.Source {
+		case SourceOwnerStated, "":
+			annotations = append(annotations, "owner-stated")
+		case SourcePreservedContract:
+			if req.Provenance != "" {
+				annotations = append(annotations, "provenance: "+req.Provenance)
+			}
+		case SourceImplied:
+			if req.Provenance != "" {
+				annotations = append(annotations, "implied by the owner task, provenance: "+req.Provenance)
+			}
+		case SourceEvaluatorSupplied:
+			if req.Provenance != "" {
+				annotations = append(annotations, "evaluator-supplied, not stated in the owner task (provenance: "+req.Provenance+"); assess it and do not report it as owner-stated")
+			} else {
+				annotations = append(annotations, "evaluator-supplied, not stated in the owner task; assess it and do not report it as owner-stated")
+			}
 		}
 		suffix := ""
 		if len(annotations) > 0 {
