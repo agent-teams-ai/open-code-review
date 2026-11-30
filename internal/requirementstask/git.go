@@ -77,6 +77,22 @@ func resolveCommit(ctx context.Context, repoDir, revision string) (string, error
 	return out, nil
 }
 
+// gitObjectType reports the kind of object an id resolves to: commit, tree, blob
+// or tag. A provenance citation has to know the difference. A commit id and a
+// content id are both forty hex characters and both name real objects, so a
+// citation that only checks that "the sha exists" cannot tell a revision from the
+// bytes found at that revision.
+func gitObjectType(ctx context.Context, repoDir, oid string) (string, error) {
+	if strings.TrimSpace(oid) == "" {
+		return "", fmt.Errorf("requirements: object id is empty")
+	}
+	out, err := runGit(ctx, repoDir, "cat-file", "-t", "--end-of-options", oid)
+	if err != nil {
+		return "", fmt.Errorf("requirements: object %s: %w", oid, err)
+	}
+	return out, nil
+}
+
 // blobSHA returns the object id of path at revision, which is the source
 // identity a finding cites. A file path alone is never evidence of applicability:
 // the same path at another revision is different source.

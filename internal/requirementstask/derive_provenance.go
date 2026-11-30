@@ -5,6 +5,7 @@ package requirementstask
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -53,7 +54,7 @@ func normalizeDerivedSource(source string) (string, error) {
 // are the point of the seam: an owner-stated obligation has to quote the owner,
 // and a claim about existing behaviour has to cite a base-side observation that
 // was actually seen in this run.
-func (e *Executor) bindProvenance(req *Requirement, ownerText string) error {
+func (e *Executor) bindProvenance(ctx context.Context, req *Requirement, ownerText string) error {
 	switch req.Source {
 	case SourceOwnerStated:
 		quote := strings.TrimSpace(req.Basis)
@@ -73,16 +74,26 @@ func (e *Executor) bindProvenance(req *Requirement, ownerText string) error {
 		if err != nil {
 			return fmt.Errorf("preserved_contract %w", err)
 		}
-		req.Provenance = fmt.Sprintf("base revision %s at %s lines %d-%d, observed as %s",
-			obs.Revision, obs.Path, obs.StartLine, obs.EndLine, obs.ID)
+		if err := e.verifyCitation(ctx, obs); err != nil {
+			return fmt.Errorf("preserved_contract %w", err)
+		}
+		// The commit and the bytes are named separately. Citing the content id as
+		// a revision would point a reader at a blob while claiming a commit, so
+		// the pinned commit is stated and the observed object is labelled as what
+		// it is.
+		req.Provenance = fmt.Sprintf("base commit %s at %s lines %d-%d, blob %s, observed as %s",
+			obs.Commit, obs.Path, obs.StartLine, obs.EndLine, obs.Revision, obs.ID)
 		return nil
 	case SourceImplied:
 		obs, err := e.requireObservation(req.EvidenceID, false)
 		if err != nil {
 			return fmt.Errorf("implied %w", err)
 		}
-		req.Provenance = fmt.Sprintf("necessary for the stated goal, grounded in %s at %s lines %d-%d",
-			obs.ID, obs.Path, obs.StartLine, obs.EndLine)
+		if err := e.verifyCitation(ctx, obs); err != nil {
+			return fmt.Errorf("implied %w", err)
+		}
+		req.Provenance = fmt.Sprintf("necessary for the stated goal, grounded in %s at %s lines %d-%d of the %s commit %s",
+			obs.ID, obs.Path, obs.StartLine, obs.EndLine, sideName(obs.Side), obs.Commit)
 		return nil
 	}
 	return nil

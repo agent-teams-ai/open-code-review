@@ -207,7 +207,7 @@ func TestConcurrentObservationLog(t *testing.T) {
 			if index%2 == 0 {
 				side = "old"
 			}
-			log.RecordAt(side, path, fmt.Sprintf("blob%d", index%4), 1, 10, fmt.Sprintf("content-%d", index))
+			log.RecordAt(side, "commit", path, fmt.Sprintf("blob%d", index%4), 1, 10, fmt.Sprintf("content-%d", index))
 		}()
 	}
 	wait.Wait()

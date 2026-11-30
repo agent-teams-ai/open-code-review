@@ -20,7 +20,14 @@ type Observation struct {
 	// Side names the revision the window came from: "new" is the candidate head,
 	// "old" is the candidate base. It is part of the observation identity so a
 	// base-side window can never be cited as head-side evidence.
-	Side       string `json:"side"`
+	Side string `json:"side"`
+	// Commit is the pinned candidate commit this window was read from: the base
+	// for side=old, the head for side=new. It is the revision a provenance
+	// citation must name, and it is not interchangeable with Revision: Revision is
+	// the content object found at Path in Commit, while Commit is the revision
+	// that carries it. Recording both is what lets a citation be checked against
+	// Git's objects instead of only against a stored string.
+	Commit     string `json:"commit"`
 	Path       string `json:"path"`
 	Revision   string `json:"revision"`
 	StartLine  int    `json:"start_line"`
@@ -41,16 +48,11 @@ func NewObservationLog() *ObservationLog {
 	return &ObservationLog{byID: make(map[string]Observation)}
 }
 
-// Record stores a returned head-side source window.
-func (l *ObservationLog) Record(path, revision string, startLine, endLine int, content string) Observation {
-	return l.RecordAt("new", path, revision, startLine, endLine, content)
-}
-
 // RecordAt stores a returned source window and returns its identity. The id is
-// derived from content, revision and side, not from a counter alone, so the same
-// window observed twice is one observation and a changed file cannot inherit the
-// old id.
-func (l *ObservationLog) RecordAt(side, path, revision string, startLine, endLine int, content string) Observation {
+// derived from the commit, side, path, content and range, not from a counter
+// alone, so the same window observed twice is one observation and a changed file
+// or a different revision cannot inherit the old id.
+func (l *ObservationLog) RecordAt(side, commit, path, revision string, startLine, endLine int, content string) Observation {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.byID == nil {
@@ -61,7 +63,8 @@ func (l *ObservationLog) RecordAt(side, path, revision string, startLine, endLin
 	}
 	sum := sha256.Sum256([]byte(content))
 	obs := Observation{
-		Side: side, Path: path, Revision: revision, StartLine: startLine, EndLine: endLine,
+		Side: side, Commit: commit, Path: path, Revision: revision,
+		StartLine: startLine, EndLine: endLine,
 		ContentSHA: "sha256:" + hex.EncodeToString(sum[:]), Bytes: len(content),
 	}
 	obs.ID = observationID(obs)
@@ -71,7 +74,7 @@ func (l *ObservationLog) RecordAt(side, path, revision string, startLine, endLin
 }
 
 func observationID(obs Observation) string {
-	raw := strings.Join([]string{obs.Side, obs.Path, obs.Revision, fmt.Sprint(obs.StartLine), fmt.Sprint(obs.EndLine), obs.ContentSHA}, "\x00")
+	raw := strings.Join([]string{obs.Side, obs.Commit, obs.Path, obs.Revision, fmt.Sprint(obs.StartLine), fmt.Sprint(obs.EndLine), obs.ContentSHA}, "\x00")
 	sum := sha256.Sum256([]byte(raw))
 	return "obs-" + hex.EncodeToString(sum[:8])
 }

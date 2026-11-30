@@ -63,7 +63,12 @@ type Finding struct {
 	// Side is the revision side the cited evidence was read from: new (head) or
 	// old (base). A base-side finding is legitimate evidence about the change,
 	// but it must never be re-read as head-side applicability.
-	Side          string `json:"side"`
+	Side string `json:"side"`
+	// Commit is the pinned candidate commit the evidence was read from, and
+	// Revision is the content object at Path within that commit. Keeping both
+	// means a stored finding names its revision and its bytes separately, so a
+	// content id can never be read back as the revision it came from.
+	Commit        string `json:"commit,omitempty"`
 	Revision      string `json:"revision"`
 	ObservationID string `json:"observation_id"`
 	EvidenceSHA   string `json:"evidence_sha256"`
@@ -145,11 +150,19 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 	if observation.Side == "old" && ident.Base == "" {
 		return Finding{}, fmt.Errorf("%w: base-side evidence cited but the candidate has no base", ErrStaleSource)
 	}
+	// The observation must name the pinned commit for its own side. A finding is
+	// evidence about one revision; an observation that cannot say which revision
+	// it came from is not bindable, and one bound to another commit would launder
+	// that commit's bytes into this candidate's result.
+	if err := verifyPinnedCommit(ident, observation.Side, observation.Commit); err != nil {
+		return Finding{}, fmt.Errorf("%w: %v", ErrStaleSource, err)
+	}
 
 	id := findingID(runID, ident.Digest, draft.RequirementID, norm, observation, kind)
 	return Finding{
 		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest, RunID: runID,
-		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side, Revision: observation.Revision,
+		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side,
+		Commit: observation.Commit, Revision: observation.Revision,
 		ObservationID: observation.ID, EvidenceSHA: observation.ContentSHA,
 		StartLine: draft.StartLine, EndLine: draft.EndLine, Claim: strings.TrimSpace(draft.Claim),
 		ClaimKind: kind, RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
@@ -196,6 +209,14 @@ func CheckApplicable(f Finding, ident Identity, head, base map[string]string) er
 	}
 	if sha != f.Revision {
 		return fmt.Errorf("%w: %q is %s at %s, finding cites %s", ErrStaleSource, f.Path, sha, where, f.Revision)
+	}
+	// A record written before the commit was stored has no revision identity to
+	// check and is history, not current evidence. Anything newer must name the
+	// pinned commit for its side.
+	if f.Commit != "" {
+		if err := verifyPinnedCommit(ident, f.Side, f.Commit); err != nil {
+			return fmt.Errorf("%w: %v", ErrStaleSource, err)
+		}
 	}
 	return nil
 }

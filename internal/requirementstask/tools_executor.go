@@ -99,7 +99,7 @@ func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCal
 
 	switch call.Function.Name {
 	case ToolIntent:
-		return e.declareIntent(args)
+		return e.declareIntent(ctx, args)
 	case ToolFinding:
 		return e.submitFinding(args)
 	case ToolResult:

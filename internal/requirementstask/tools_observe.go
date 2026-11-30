@@ -71,7 +71,7 @@ func (e *Executor) observe(ctx context.Context, args map[string]any, out string)
 	if !ok {
 		return ""
 	}
-	obs := e.obs.RecordAt(side, norm, revision, window.start, window.end, out)
+	obs := e.obs.RecordAt(side, commit, norm, revision, window.start, window.end, out)
 	e.mu.Lock()
 	e.lastObservation = obs.ID
 	e.mu.Unlock()

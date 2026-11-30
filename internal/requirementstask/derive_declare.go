@@ -4,6 +4,7 @@
 package requirementstask
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -11,7 +12,7 @@ import (
 	"github.com/alibaba/open-code-review/internal/llmloop"
 )
 
-func (e *Executor) declareIntent(args map[string]any) llmloop.ToolOutcome {
+func (e *Executor) declareIntent(ctx context.Context, args map[string]any) llmloop.ToolOutcome {
 	declared, err := decodeDeclaration(args["requirements"])
 	if err != nil {
 		return toolOutcome(Admit(StatusRejected, err.Error()))
@@ -94,7 +95,7 @@ func (e *Executor) declareIntent(args map[string]any) llmloop.ToolOutcome {
 			return toolOutcome(Admit(StatusRejected, fmt.Sprintf("obligation %s: %v", req.ID, err)))
 		}
 		req.Source = source
-		if err := e.bindProvenance(req, ownerText); err != nil {
+		if err := e.bindProvenance(ctx, req, ownerText); err != nil {
 			return toolOutcome(Admit(StatusRejected, fmt.Sprintf("obligation %s: %v", req.ID, err)))
 		}
 	}
