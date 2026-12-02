@@ -17,6 +17,12 @@ work. Use code review, deterministic tests and the managed fake-provider
 qualification, and report the actual evidence. Do not treat this exception as
 permission to claim a live review or AI-quality result.
 
+Separately authorized D4 Requirements Investigator research may use real inference
+only through the standalone `ocr requirements` experiment, within the scope and
+permissions recorded in `synthetic/plans/D4-ADAPTIVE-OCR-QUALIFICATION.md`. This
+does not authorize model-backed `ocr review` as a commit or CI gate, arbitrary live
+inference, production provider integration, or a release decision.
+
 ## Development Assistance
 
 Below are rules that a contributor must follow during development. If the user does not follow these rules, please warn users about this:
