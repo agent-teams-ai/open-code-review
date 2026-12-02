@@ -20,8 +20,29 @@ func ToolDefs() []llm.ToolDef { return ToolDefsFor(false) }
 // ToolDefsFor offers the declaration tool only when the run has to derive its
 // own interpretation. A supplied-intent run sees exactly the tool set the frozen
 // P3 runs saw, so the two paths are not silently different investigations.
-func ToolDefsFor(derive bool) []llm.ToolDef {
-	defs := []llm.ToolDef{
+func ToolDefsFor(derive bool) []llm.ToolDef { return ToolDefsForMode(derive, false) }
+
+// ToolDefsForMode adds the bounded variant. A bounded run has no source tools at
+// all: the evidence it may use was assembled mechanically before the request, so
+// it can neither widen the bundle nor spend a request re-reading it.
+func ToolDefsForMode(derive, bounded bool) []llm.ToolDef {
+	if !bounded {
+		defs := sourceToolDefs()
+		defs = append(defs, ResultToolDef(), FindingToolDef())
+		if !derive {
+			return defs
+		}
+		return append([]llm.ToolDef{IntentToolDef()}, defs...)
+	}
+	defs := []llm.ToolDef{FindingToolDef(), ResultToolDef()}
+	if !derive {
+		return defs
+	}
+	return append([]llm.ToolDef{IntentToolDef()}, defs...)
+}
+
+func sourceToolDefs() []llm.ToolDef {
+	return []llm.ToolDef{
 		{
 			Type: "function",
 			Function: llm.FunctionDef{
@@ -87,37 +108,45 @@ func ToolDefsFor(derive bool) []llm.ToolDef {
 				},
 			},
 		},
-		ResultToolDef(),
-		{
-			Type: "function",
-			Function: llm.FunctionDef{
-				Name:        ToolFinding,
-				Description: "Record one requirement decision backed by an observation_id returned by a source tool.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"requirement_id": map[string]any{"type": "string"},
-						"path":           map[string]any{"type": "string"},
-						"observation_id": map[string]any{"type": "string"},
-						"start_line":     map[string]any{"type": "integer"},
-						"end_line":       map[string]any{"type": "integer"},
-						"claim":          map[string]any{"type": "string"},
-						"claim_kind": map[string]any{
-							"type": "string",
-							"enum": []string{ClaimSatisfaction, ClaimViolation},
-							"description": "satisfaction when the observed source supports the requirement, " +
-								"violation when it demonstrates the requirement is not met.",
-						},
+	}
+}
+
+// FindingToolDef describes submit_finding. A source claim names the observation it
+// cites; a check claim names one admitted check. The required list is therefore
+// the intersection, and the executor enforces the rest per evidence kind rather
+// than letting a schema accept a claim with no evidence at all.
+func FindingToolDef() llm.ToolDef {
+	return llm.ToolDef{
+		Type: "function",
+		Function: llm.FunctionDef{
+			Name:        ToolFinding,
+			Description: "Record one requirement decision backed by an observation_id or by an admitted check_id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"requirement_id": map[string]any{"type": "string"},
+					"evidence_kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{EvidenceSource, EvidenceCheck},
+						"description": "source cites an observation this run read; check cites one admitted executable result.",
 					},
-					"required": []string{"requirement_id", "path", "observation_id", "start_line", "end_line", "claim", "claim_kind"},
+					"check_id":       map[string]any{"type": "string"},
+					"path":           map[string]any{"type": "string"},
+					"observation_id": map[string]any{"type": "string"},
+					"start_line":     map[string]any{"type": "integer"},
+					"end_line":       map[string]any{"type": "integer"},
+					"claim":          map[string]any{"type": "string"},
+					"claim_kind": map[string]any{
+						"type": "string",
+						"enum": []string{ClaimSatisfaction, ClaimViolation},
+						"description": "satisfaction when the observed source supports the requirement, " +
+							"violation when it demonstrates the requirement is not met.",
+					},
 				},
+				"required": []string{"requirement_id", "claim", "claim_kind"},
 			},
 		},
 	}
-	if !derive {
-		return defs
-	}
-	return append([]llm.ToolDef{IntentToolDef()}, defs...)
 }
 
 // ResultToolDef is the only tool available in the final submission request, so a

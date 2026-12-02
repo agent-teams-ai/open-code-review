@@ -16,6 +16,8 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 	}
 	draft := FindingDraft{
 		RequirementID: stringArg(args, "requirement_id"),
+		EvidenceKind:  stringArg(args, "evidence_kind"),
+		CheckID:       stringArg(args, "check_id"),
 		Path:          stringArg(args, "path"),
 		Revision:      stringArg(args, "revision"),
 		ObservationID: stringArg(args, "observation_id"),
@@ -30,7 +32,7 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 		specs[id] = spec
 	}
 	e.mu.Unlock()
-	finding, err := Validate(draft, e.identity, e.inventory, e.obs, specs, e.runID)
+	finding, err := ValidateWithChecks(draft, e.identity, e.inventory, e.obs, specs, e.checksSnapshot(), e.runID)
 	if err != nil {
 		e.mu.Lock()
 		e.rejected = append(e.rejected, err.Error())
@@ -43,6 +45,7 @@ func (e *Executor) submitFinding(args map[string]any) llmloop.ToolOutcome {
 		e.mu.Unlock()
 		return llmloop.ToolOutcome{Content: Admit(StatusRejected, err.Error())}
 	}
+	e.noteCheckClaim(finding)
 	e.mu.Lock()
 	e.reqs[finding.RequirementID].assess(finding)
 	e.mu.Unlock()

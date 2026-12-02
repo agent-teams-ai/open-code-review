@@ -26,6 +26,9 @@ type Executor struct {
 	obs       *ObservationLog
 	store     *FindingStore
 	head      string
+	// checks is the admitted executable evidence, nil when the run was given
+	// none. A check-cited finding is refused unless its check is in this set.
+	checks *CheckSet
 
 	mu              sync.Mutex
 	reqs            map[string]*RequirementStatus
@@ -48,6 +51,9 @@ type Executor struct {
 	// establish, with the reason. This is what separates "insufficient evidence"
 	// from "never examined".
 	insufficient map[string]string
+	// checkClaims counts the accepted check claims per requirement so a
+	// contradiction between two definitive check conclusions is detectable.
+	checkClaims map[string]map[string]int
 	// Coverage counters.
 	searches  []string
 	truncated int
@@ -78,6 +84,14 @@ func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Regi
 		e.order = append(e.order, req.ID)
 	}
 	return e
+}
+
+// enableChecks attaches the admitted evidence. It is a separate step so the
+// executor's construction stays unchanged for every source-only caller.
+func (e *Executor) enableChecks(set *CheckSet) {
+	e.mu.Lock()
+	e.checks = set
+	e.mu.Unlock()
 }
 
 // Execute implements llmloop.ToolExecutor.

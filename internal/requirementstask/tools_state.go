@@ -43,7 +43,16 @@ func (e *Executor) coverageCounts() (searches []string, truncated, refusals int)
 func (e *Executor) finalize() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	finalizeStatuses(e.order, e.reqs, e.insufficient)
+	// Two exercised checks that disagree about the same requirement are two
+	// definitive conclusions that cannot both stand. The requirement becomes
+	// inconclusive with that reason, ahead of either claim.
+	conflicts := make(map[string]string)
+	for id, kinds := range e.checkClaims {
+		if kinds[ClaimSatisfaction] > 0 && kinds[ClaimViolation] > 0 {
+			conflicts[id] = "contradictory check evidence: an exercised check passed while another exercised check failed"
+		}
+	}
+	finalizeStatuses(e.order, e.reqs, e.insufficient, conflicts)
 }
 
 // finalSubmissionRejected reports whether the last final-submission attempt was

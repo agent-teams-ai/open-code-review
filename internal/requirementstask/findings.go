@@ -59,7 +59,14 @@ type Finding struct {
 	// history, not a current finding.
 	RunID         string `json:"run_id,omitempty"`
 	RequirementID string `json:"requirement_id"`
-	Path          string `json:"path"`
+	// EvidenceKind is source or check. A check-cited finding has no source window:
+	// its evidence is one admitted executable result, named by CheckID and bound to
+	// the exact result the run was given by CheckDigest.
+	EvidenceKind string      `json:"evidence_kind,omitempty"`
+	CheckID      string      `json:"check_id,omitempty"`
+	CheckDigest  string      `json:"check_digest,omitempty"`
+	CheckStatus  CheckStatus `json:"check_status,omitempty"`
+	Path         string      `json:"path"`
 	// Side is the revision side the cited evidence was read from: new (head) or
 	// old (base). A base-side finding is legitimate evidence about the change,
 	// but it must never be re-read as head-side applicability.
@@ -85,6 +92,8 @@ type Finding struct {
 // Validate turns it into a Finding, so arbitrary model JSON never becomes a fact.
 type FindingDraft struct {
 	RequirementID string
+	EvidenceKind  string
+	CheckID       string
 	Path          string
 	Revision      string
 	ObservationID string
@@ -98,6 +107,13 @@ type FindingDraft struct {
 // fails closed: an ambiguous or mismatched identity is rejected rather than
 // coerced into the nearest plausible value.
 func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]Requirement, runID string) (Finding, error) {
+	return ValidateWithChecks(draft, ident, inv, obs, reqs, nil, runID)
+}
+
+// ValidateWithChecks is Validate plus the admitted check evidence a check-cited
+// finding may reference. It is a separate entry point so every existing
+// source-only caller keeps its exact contract.
+func ValidateWithChecks(draft FindingDraft, ident Identity, inv *Inventory, obs *ObservationLog, reqs map[string]Requirement, checks *CheckSet, runID string) (Finding, error) {
 	spec, ok := reqs[draft.RequirementID]
 	if !ok {
 		return Finding{}, fmt.Errorf("%w: %q", ErrUnknownRequirement, draft.RequirementID)
@@ -123,6 +139,13 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 	}
 	if strings.TrimSpace(draft.Claim) == "" {
 		return Finding{}, fmt.Errorf("requirements: claim is empty")
+	}
+	evidenceKind, err := normalizeEvidenceKind(draft.EvidenceKind)
+	if err != nil {
+		return Finding{}, err
+	}
+	if evidenceKind == EvidenceCheck {
+		return validateCheckFinding(draft, ident, checks, runID)
 	}
 	status, ok := inv.Allows(draft.Path)
 	if !ok {
@@ -161,7 +184,7 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 	id := findingID(runID, ident.Digest, draft.RequirementID, norm, observation, kind)
 	return Finding{
 		SchemaVersion: FindingSchemaVersion, ID: id, CandidateID: ident.Digest, RunID: runID,
-		RequirementID: draft.RequirementID, Path: norm, Side: observation.Side,
+		RequirementID: draft.RequirementID, EvidenceKind: EvidenceSource, Path: norm, Side: observation.Side,
 		Commit: observation.Commit, Revision: observation.Revision,
 		ObservationID: observation.ID, EvidenceSHA: observation.ContentSHA,
 		StartLine: draft.StartLine, EndLine: draft.EndLine, Claim: strings.TrimSpace(draft.Claim),
@@ -174,51 +197,6 @@ func Validate(draft FindingDraft, ident Identity, inv *Inventory, obs *Observati
 // same evidence is still the same finding identity.
 func findingID(runID, candidateID, requirementID, path string, obs Observation, claimKind string) string {
 	return "find-" + shortHash(runID, candidateID, requirementID, path, obs.Side, obs.Revision, obs.ContentSHA, claimKind)
-}
-
-// CheckFresh verifies a stored finding against the current repository state. This
-// is what stops an accepted result from being reused after the source moved: the
-// path still exists, but its object id no longer matches the cited revision.
-func CheckFresh(f Finding, ident Identity, current map[string]string) error {
-	return CheckApplicable(f, ident, current, nil)
-}
-
-// CheckApplicable verifies a finding against the revision map for the side it
-// claims. Head-side findings are checked against head only; a base-side finding
-// needs the base map and is rejected without it, so base evidence cannot be
-// silently rebound to head by passing the head tree.
-func CheckApplicable(f Finding, ident Identity, head, base map[string]string) error {
-	if f.CandidateID != ident.Digest {
-		return fmt.Errorf("%w: finding cites %s, candidate is %s", ErrStaleCandidate, f.CandidateID, ident.Digest)
-	}
-	current := head
-	where := "the current head"
-	switch f.Side {
-	case "", "new":
-	case "old":
-		if base == nil {
-			return fmt.Errorf("%w: base-side finding for %q cannot be checked without the base revision", ErrStaleSource, f.Path)
-		}
-		current, where = base, "the candidate base"
-	default:
-		return fmt.Errorf("%w: unknown evidence side %q", ErrStaleSource, f.Side)
-	}
-	sha, ok := current[f.Path]
-	if !ok {
-		return fmt.Errorf("%w: %q is not tracked at %s", ErrStaleSource, f.Path, where)
-	}
-	if sha != f.Revision {
-		return fmt.Errorf("%w: %q is %s at %s, finding cites %s", ErrStaleSource, f.Path, sha, where, f.Revision)
-	}
-	// A record written before the commit was stored has no revision identity to
-	// check and is history, not current evidence. Anything newer must name the
-	// pinned commit for its side.
-	if f.Commit != "" {
-		if err := verifyPinnedCommit(ident, f.Side, f.Commit); err != nil {
-			return fmt.Errorf("%w: %v", ErrStaleSource, err)
-		}
-	}
-	return nil
 }
 
 // FindingStore is the smallest durable local mechanism the existing architecture

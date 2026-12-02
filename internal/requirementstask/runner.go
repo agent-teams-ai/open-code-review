@@ -80,10 +80,18 @@ type Request struct {
 	// the native 2048. Reasoning tokens are billed inside this ceiling, so a
 	// medium-reasoning run needs it raised explicitly rather than silently.
 	MaxCompletionTokens int
-	Store               *FindingStore
-	Client              llm.LLMClient
-	Model               string
-	Session             *session.SessionHistory
+	// Checks is optional executable evidence. When present it is admitted against
+	// the resolved candidate before any model request, and a finding may cite it.
+	Checks []CheckEvidence
+	// Bounded runs one assessment over the mechanically assembled bundle with no
+	// source tools, so the run cannot spend requests re-reading what it was given.
+	Bounded bool
+	// MaxBundleBytes bounds the bounded bundle. Zero keeps DefaultMaxBundleBytes.
+	MaxBundleBytes int
+	Store          *FindingStore
+	Client         llm.LLMClient
+	Model          string
+	Session        *session.SessionHistory
 }
 
 // Result is the run's outcome. Status separates a completed investigation from a
@@ -112,8 +120,13 @@ type Result struct {
 	BudgetExhausted bool                `json:"budget_exhausted"`
 	ToolCalls       int                 `json:"tool_calls"`
 	Observations    int                 `json:"observations"`
-	FinalSummary    string              `json:"final_summary,omitempty"`
-	Errors          []string            `json:"errors,omitempty"`
+	// Checks reports the executable evidence the run was given, so an empty
+	// assessment is distinguishable from one made without any check results.
+	Checks  *CheckReport `json:"checks,omitempty"`
+	Bounded bool         `json:"bounded,omitempty"`
+
+	FinalSummary string   `json:"final_summary,omitempty"`
+	Errors       []string `json:"errors,omitempty"`
 }
 
 // Run executes the investigation through the real OCR loop.
@@ -165,6 +178,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	checks, err := AdmitChecks(req.Checks, identity, requirements)
+	if err != nil {
+		return Result{}, err
+	}
 	registry, err := buildRegistry(identity, inventory, diffs)
 	if err != nil {
 		return Result{}, err
@@ -172,6 +189,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	obs := NewObservationLog()
 	executor := newExecutor(runID, identity, inventory, registry, obs, req.Store, requirements)
+	executor.enableChecks(checks)
 	if derive {
 		executor.enableDerivation(req.OwnerText)
 	}
@@ -187,7 +205,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	task := llmloop.Task{
-		ToolDefs:             ToolDefsFor(derive),
+		ToolDefs:             ToolDefsForMode(derive, req.Bounded),
 		ExecuteTool:          executor.Execute,
 		MaxRounds:            req.MaxRequests - 1,
 		MaxContextTokens:     maxContextTokens,
@@ -217,7 +235,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	runner := llmloop.NewRunner(deps, task)
 
-	runResult, runErr := runner.Run(ctx, initialMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText, derive), "requirements")
+	startMessages := assessmentMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText, derive,
+		checks, diffs, req.Bounded, req.MaxBundleBytes)
+	runResult, runErr := runner.Run(ctx, startMessages, "requirements")
 	// Join the loop's native background work before freezing anything the result
 	// reports. The unmanaged loop schedules compression asynchronously at the
 	// soft threshold, and that goroutine can still be inside an admitted model
@@ -238,6 +258,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		Observations:    obs.Len(),
 		Requirements:    executor.requirementStatuses(),
 		Rejected:        executor.rejectedReasons(),
+		Checks:          checks.Report(),
+		Bounded:         req.Bounded,
 	}
 	findings, listErr := req.Store.ListRun(runID)
 	if listErr != nil {
