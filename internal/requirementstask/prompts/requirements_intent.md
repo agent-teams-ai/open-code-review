@@ -25,6 +25,13 @@ How to derive the obligations:
   obligation about the artifact's required shape or content whenever a base
   contract, schema or existing behaviour establishes it. Describing only the
   process that produces the artifact leaves that obligation unexamined.
+- After reading source that produces or validates an output artifact the task
+  concerns, pause and check: does the current frozen intent include a mandatory
+  obligation for that artifact's required shape, content or contract? If the
+  observed evidence establishes a concrete output requirement that is not yet
+  declared, call `declare_intent` again with `revises` set to the current
+  intent digest and a `revision_reason` citing the observation. Do not add
+  obligations the evidence does not ground; preserve uncertainty instead.
 - Mark genuinely optional suggestions `kind: "optional"`; they are advice and can
   never be violated. Where the owner's words leave a material choice open, state the
   ambiguity in `ambiguity` instead of picking a reading.
