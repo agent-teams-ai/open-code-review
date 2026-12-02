@@ -49,6 +49,7 @@ func init() {
 	flags.String("model", "", "model identifier reported to the loopback endpoint")
 	flags.Int("llm-timeout-sec", 150, "per-request timeout in seconds used with --live")
 	flags.String("run-label", "", "label recorded in the run artifact; the launcher's run id")
+	flags.String("record-tool-trace", "", "write opt-in research tool trace JSONL")
 	_ = flags.MarkHidden("offline-fake")
 	_ = flags.MarkHidden("live")
 	_ = flags.MarkHidden("llm-url")
@@ -56,6 +57,7 @@ func init() {
 	_ = flags.MarkHidden("llm-protocol")
 	_ = flags.MarkHidden("llm-timeout-sec")
 	_ = flags.MarkHidden("run-label")
+	_ = flags.MarkHidden("record-tool-trace")
 }
 
 func runRequirements(cmd *cobra.Command, _ []string) error {
@@ -77,6 +79,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	maxCompletion, _ := flags.GetInt("max-completion-tokens")
 	timeoutSec, _ := flags.GetInt("llm-timeout-sec")
 	runLabel, _ := flags.GetString("run-label")
+	tracePath, _ := flags.GetString("record-tool-trace")
 	if runLabel != "" {
 		fmt.Printf("run: %s\n", runLabel)
 	}
@@ -132,6 +135,15 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 		ReviewMode: session.ReviewModeCommit, DiffCommit: head,
 	})
 	defer history.Finalize()
+	var recorder *requirementstask.JSONLToolRecorder
+	if tracePath != "" {
+		var err error
+		recorder, err = requirementstask.NewJSONLToolRecorder(tracePath)
+		if err != nil {
+			return fmt.Errorf("create research tool trace: %w", err)
+		}
+		defer recorder.Close()
+	}
 
 	result, runErr := requirementstask.Run(cmd.Context(), requirementstask.Request{
 		RepoDir:             absRepo,
@@ -146,6 +158,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 		Client:              client,
 		Model:               sessionModel,
 		Session:             history,
+		Recorder:            recorder,
 	})
 	if _, writeErr := requirementstask.WriteResult(out, result); writeErr != nil && runErr == nil {
 		runErr = writeErr

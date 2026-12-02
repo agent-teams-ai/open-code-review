@@ -84,6 +84,8 @@ type Request struct {
 	Client              llm.LLMClient
 	Model               string
 	Session             *session.SessionHistory
+	// Recorder is opt-in research instrumentation; nil preserves normal behavior.
+	Recorder ToolRecorder
 }
 
 // Result is the run's outcome. Status separates a completed investigation from a
@@ -172,6 +174,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	obs := NewObservationLog()
 	executor := newExecutor(runID, identity, inventory, registry, obs, req.Store, requirements)
+	executor.recorder = req.Recorder
 	if derive {
 		executor.enableDerivation(req.OwnerText)
 	}
@@ -224,6 +227,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	// request when Run returns; without this join the request count and the
 	// finding set would describe a run that had not finished.
 	runner.WaitBackground()
+	if recorderErr := executor.recorderFailure(); recorderErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("requirements: research recorder: %w", recorderErr))
+	}
 
 	executor.finalize()
 	result := Result{

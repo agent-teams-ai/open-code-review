@@ -60,6 +60,8 @@ type Executor struct {
 	ownerText      string
 	intentVersions []IntentVersion
 	intentDigest   string
+	recorder       ToolRecorder
+	recorderErr    error
 }
 
 func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Registry, obs *ObservationLog, store *FindingStore, reqs []Requirement) *Executor {
@@ -81,7 +83,7 @@ func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Regi
 }
 
 // Execute implements llmloop.ToolExecutor.
-func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCall, rec *session.TaskRecord, thinking string) llmloop.ToolOutcome {
+func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCall, rec *session.TaskRecord, thinking string) (outcome llmloop.ToolOutcome) {
 	e.mu.Lock()
 	e.calls++
 	closed := e.closed
@@ -96,19 +98,42 @@ func (e *Executor) Execute(ctx context.Context, taskKey string, call llm.ToolCal
 			return llmloop.ToolOutcome{Content: Admit(StatusFailed, "arguments are not valid JSON: "+err.Error())}
 		}
 	}
+	before, _ := e.intentState()
+	defer func() {
+		if e.recorder == nil {
+			return
+		}
+		after, versions := e.intentState()
+		status := recordStatus(outcome.Content)
+		start, end := recordRange(outcome.Content)
+		record := ToolRecord{RunID: e.runID, CandidateID: e.identity.Digest, Tool: call.Function.Name, Arguments: args, Response: outcome.Content, ResponseSHA256: recordDigest(outcome.Content), Status: status, ObservationID: recordObservation(outcome.Content), IntentBefore: before, IntentAfter: after, IntentVersions: versions, RenderedStart: start, RenderedEnd: end, Truncated: recordTruncated(outcome.Content, status)}
+		if err := e.recorder.RecordTool(record); err != nil {
+			e.mu.Lock()
+			e.recorderErr = err
+			e.mu.Unlock()
+			outcome.Content = recorderFailure(err)
+		}
+	}()
 
 	switch call.Function.Name {
 	case ToolIntent:
-		return e.declareIntent(ctx, args)
+		outcome = e.declareIntent(ctx, args)
 	case ToolFinding:
-		return e.submitFinding(args)
+		outcome = e.submitFinding(args)
 	case ToolResult:
-		return e.submitResult(args)
+		outcome = e.submitResult(args)
 	case ToolFileRead, ToolFileFind, ToolCodeSearch, ToolFileReadDiff:
-		return llmloop.ToolOutcome{Content: e.source(ctx, call.Function.Name, args)}
+		outcome = llmloop.ToolOutcome{Content: e.source(ctx, call.Function.Name, args)}
 	default:
-		return llmloop.ToolOutcome{Content: Admit(StatusFailed, "unknown tool "+call.Function.Name)}
+		outcome = llmloop.ToolOutcome{Content: Admit(StatusFailed, "unknown tool "+call.Function.Name)}
 	}
+	return outcome
+}
+
+func (e *Executor) recorderFailure() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recorderErr
 }
 
 func (e *Executor) provider(name string) (tool.Provider, bool) {
