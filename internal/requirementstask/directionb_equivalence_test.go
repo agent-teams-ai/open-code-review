@@ -48,13 +48,13 @@ func TestDirectionBNativeEquivalence(t *testing.T) {
 	}
 
 	// BEFORE: source evidence without executable-check results.
-	before := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, nil, nil, false, 0))
+	before := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, nil, nil, false))
 	if strings.Contains(before, "Executable checks") {
 		t.Fatal("the BEFORE arm must not contain check evidence")
 	}
 
 	// AFTER: the identical source bundle plus the admitted result.
-	after := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, set, nil, false, 0))
+	after := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, set, nil, false))
 	if !strings.HasPrefix(after, before) {
 		t.Fatal("appending check evidence must not rewrite the source bundle")
 	}
@@ -69,7 +69,7 @@ func TestDirectionBNativeEquivalence(t *testing.T) {
 	}
 
 	// The representation is byte-stable for the same evidence.
-	again := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, set, nil, false, 0))
+	again := messageText(assessmentMessages(f.ident, f.inv, reqs, 2, "", false, set, nil, false))
 	if after != again {
 		t.Fatal("check rendering is not deterministic")
 	}

@@ -188,6 +188,15 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	obs := NewObservationLog()
+	// A bounded run has no source tools, so the bundle it is given is recorded as
+	// the run's source observations. The citation a model may make is therefore
+	// bound to the bytes it was shown, at the candidate head.
+	var bundle []bundleSection
+	bundleObservations := 0
+	if req.Bounded {
+		bundle = buildBundleSections(diffs, req.MaxBundleBytes)
+		bundleObservations = sealBundleSections(bundle, obs, identity.Head)
+	}
 	executor := newExecutor(runID, identity, inventory, registry, obs, req.Store, requirements)
 	executor.enableChecks(checks)
 	if derive {
@@ -236,7 +245,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	runner := llmloop.NewRunner(deps, task)
 
 	startMessages := assessmentMessages(identity, inventory, requirements, req.MaxRequests, req.OwnerText, derive,
-		checks, diffs, req.Bounded, req.MaxBundleBytes)
+		checks, bundle, req.Bounded)
 	runResult, runErr := runner.Run(ctx, startMessages, "requirements")
 	// Join the loop's native background work before freezing anything the result
 	// reports. The unmanaged loop schedules compression asynchronously at the
@@ -307,7 +316,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	searches, truncated, refusals := executor.coverageCounts()
 	result.Coverage = Coverage{
 		TrackedFiles: inventory.TrackedCount(), AuthorizedFiles: len(inventory.Files()),
-		ExcludedFiles: inventory.ExcludedCount(), Reads: obs.Len(), Searches: len(searches),
+		ExcludedFiles: inventory.ExcludedCount(), Reads: obs.Len() - bundleObservations, Searches: len(searches),
 		Patterns: searches, Truncated: truncated, Refused: refusals,
 		NarrowerThanRepository: inventory.Narrower(),
 	}

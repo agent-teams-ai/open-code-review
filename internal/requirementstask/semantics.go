@@ -250,7 +250,7 @@ func freezeIntent(ownerText string, requirements []Requirement, now time.Time) (
 // A parent requirement aggregates its clauses: a direct violation of the parent
 // is preserved even when every clause is satisfied, and otherwise one resolved
 // clause cannot conceal another clause that stayed unresolved.
-func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insufficient, conflicts map[string]string) {
+func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insufficient, conflicts, uncorroborated map[string]string) {
 	settle := func(status *RequirementStatus, examined bool) {
 		switch {
 		case status.Kind == KindOptional:
@@ -263,6 +263,10 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 			status.Reason = conflicts[status.ID]
 		case status.violation:
 			status.Status = StatusViolated
+		case uncorroborated[status.ID] != "":
+			// The check passed, but nothing independently observed the behaviour.
+			status.Status = StatusInsufficient
+			status.Reason = uncorroborated[status.ID]
 		case insufficient[status.ID] != "":
 			status.Status = StatusInsufficient
 			status.Reason = insufficient[status.ID]
@@ -335,6 +339,9 @@ func finalizeStatuses(order []string, reqs map[string]*RequirementStatus, insuff
 			status.Reason = conflicts[id]
 		case status.violation, anyViolation:
 			status.Status = StatusViolated
+		case uncorroborated[id] != "":
+			status.Status = StatusInsufficient
+			status.Reason = uncorroborated[id]
 		case insufficient[id] != "":
 			status.Status = StatusInsufficient
 			status.Reason = insufficient[id]

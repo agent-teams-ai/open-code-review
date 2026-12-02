@@ -48,6 +48,7 @@ func init() {
 	flags.String("llm-protocol", "openai-responses", "protocol of the loopback endpoint; only openai-responses is supported")
 	flags.String("model", "", "model identifier reported to the loopback endpoint")
 	flags.Int("llm-timeout-sec", 150, "per-request timeout in seconds used with --live")
+	flags.String("checks-file", "", "JSON array of admitted executable check results (experimental)")
 	flags.String("run-label", "", "label recorded in the run artifact; the launcher's run id")
 	_ = flags.MarkHidden("offline-fake")
 	_ = flags.MarkHidden("live")
@@ -55,6 +56,7 @@ func init() {
 	_ = flags.MarkHidden("llm-token")
 	_ = flags.MarkHidden("llm-protocol")
 	_ = flags.MarkHidden("llm-timeout-sec")
+	_ = flags.MarkHidden("checks-file")
 	_ = flags.MarkHidden("run-label")
 }
 
@@ -76,6 +78,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	model, _ := flags.GetString("model")
 	maxCompletion, _ := flags.GetInt("max-completion-tokens")
 	timeoutSec, _ := flags.GetInt("llm-timeout-sec")
+	checksFile, _ := flags.GetString("checks-file")
 	runLabel, _ := flags.GetString("run-label")
 	if runLabel != "" {
 		fmt.Printf("run: %s\n", runLabel)
@@ -104,6 +107,16 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 	ownerText, requirements, err := loadRequirements(taskFile, requirementFlags)
 	if err != nil {
 		return err
+	}
+	var checks []requirementstask.CheckEvidence
+	if strings.TrimSpace(checksFile) != "" {
+		raw, readErr := os.ReadFile(checksFile)
+		if readErr != nil {
+			return fmt.Errorf("read --checks-file: %w", readErr)
+		}
+		if decodeErr := json.Unmarshal(raw, &checks); decodeErr != nil {
+			return fmt.Errorf("parse --checks-file %s: %w", checksFile, decodeErr)
+		}
 	}
 
 	absRepo, err := filepath.Abs(repo)
@@ -143,6 +156,7 @@ func runRequirements(cmd *cobra.Command, _ []string) error {
 		MaxRequests:         maxRequests,
 		MaxCompletionTokens: maxCompletion,
 		Store:               store,
+		Checks:              checks,
 		Client:              client,
 		Model:               sessionModel,
 		Session:             history,

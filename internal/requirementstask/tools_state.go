@@ -47,12 +47,20 @@ func (e *Executor) finalize() {
 	// definitive conclusions that cannot both stand. The requirement becomes
 	// inconclusive with that reason, ahead of either claim.
 	conflicts := make(map[string]string)
+	uncorroborated := make(map[string]string)
 	for id, kinds := range e.checkClaims {
 		if kinds[ClaimSatisfaction] > 0 && kinds[ClaimViolation] > 0 {
 			conflicts[id] = "contradictory check evidence: an exercised check passed while another exercised check failed"
 		}
+		// A passing check is an execution fact plus its author's coverage claim.
+		// Neither proves the required behaviour unless the investigation also read
+		// source that establishes it, so a check-only satisfaction is abstention,
+		// not completion.
+		if kinds[ClaimSatisfaction] > 0 && !e.sourceSatisfactions[id] {
+			uncorroborated[id] = "check evidence alone cannot establish satisfaction: no source observation of the required behaviour was recorded for " + id
+		}
 	}
-	finalizeStatuses(e.order, e.reqs, e.insufficient, conflicts)
+	finalizeStatuses(e.order, e.reqs, e.insufficient, conflicts, uncorroborated)
 }
 
 // finalSubmissionRejected reports whether the last final-submission attempt was

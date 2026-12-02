@@ -111,15 +111,21 @@ func checkClaimConflicts(claims map[string]map[string]int) map[string]string {
 	return out
 }
 
-// noteCheckClaim records the claim a just-accepted check finding makes, so the
-// final status can detect a contradiction. Source findings are not tracked here:
-// their contradictions are semantic and belong to the reader, not the validator.
+// noteCheckClaim records the claim a just-accepted finding makes, so the final
+// status can detect a contradiction between two definitive check conclusions and
+// can tell whether a check satisfaction has a source observation behind it.
 func (e *Executor) noteCheckClaim(f Finding) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if f.ClaimKind == ClaimSatisfaction && f.EvidenceKind == EvidenceSource {
+		if e.sourceSatisfactions == nil {
+			e.sourceSatisfactions = make(map[string]bool)
+		}
+		e.sourceSatisfactions[f.RequirementID] = true
+	}
 	if f.EvidenceKind != EvidenceCheck {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.checkClaims == nil {
 		e.checkClaims = make(map[string]map[string]int)
 	}

@@ -12,6 +12,34 @@ import (
 	"strings"
 )
 
+// Check evidence is supplied by an operator and is untrusted text. These are
+// fail-closed bounds, not rendering preferences: a field that exceeds them or
+// carries line breaks could hide, split or impersonate the evidence the model is
+// asked to read, so admission refuses the check instead of trimming it.
+const (
+	MaxCheckIDBytes          = 128
+	MaxCheckCommandBytes     = 512
+	MaxCheckEnvironmentBytes = 256
+	MaxCheckProvenanceBytes  = 512
+	MaxCheckFileEntries      = 64
+	MaxCheckFilePathBytes    = 256
+	MaxCheckCoverageNotes    = 32
+	MaxCheckObservedBytes    = 300
+	MaxCheckLimitations      = 16
+	MaxCheckLimitBytes       = 300
+)
+
+// singleLineCheckText collapses every run of whitespace, including newlines and
+// tabs, to one space. A check command is one line of evidence; a value that
+// spans lines could otherwise render what looks like a new policy statement.
+func singleLineCheckText(field, value string, limit int) (string, error) {
+	value = strings.Join(strings.Fields(value), " ")
+	if len(value) > limit {
+		return "", fmt.Errorf("%w: %s is %d bytes, over the %d-byte limit", ErrInvalidCheck, field, len(value), limit)
+	}
+	return value, nil
+}
+
 // CheckSet is the admitted evidence bundle for one run. A check exists here only
 // after it passed admission, so a reference to it is a reference to real,
 // revision-bound evidence rather than to a string the model invented.
@@ -60,11 +88,20 @@ func AdmitChecks(checks []CheckEvidence, ident Identity, reqs []Requirement) (*C
 
 func admitCheck(raw CheckEvidence, ident Identity, known map[string]bool) (CheckEvidence, error) {
 	check := raw
-	check.ID = strings.TrimSpace(raw.ID)
-	check.Command = strings.TrimSpace(raw.Command)
+	var err error
+	if check.ID, err = singleLineCheckText("the check id", raw.ID, MaxCheckIDBytes); err != nil {
+		return CheckEvidence{}, err
+	}
+	if check.Command, err = singleLineCheckText("the command of check "+check.ID, raw.Command, MaxCheckCommandBytes); err != nil {
+		return CheckEvidence{}, err
+	}
+	if check.Environment, err = singleLineCheckText("the environment of check "+check.ID, raw.Environment, MaxCheckEnvironmentBytes); err != nil {
+		return CheckEvidence{}, err
+	}
+	if check.Provenance, err = singleLineCheckText("the provenance of check "+check.ID, raw.Provenance, MaxCheckProvenanceBytes); err != nil {
+		return CheckEvidence{}, err
+	}
 	check.Revision = strings.TrimSpace(raw.Revision)
-	check.Environment = strings.TrimSpace(raw.Environment)
-	check.Provenance = strings.TrimSpace(raw.Provenance)
 	check.Digest = ""
 	if check.ID == "" {
 		return CheckEvidence{}, fmt.Errorf("%w: a check has no id", ErrInvalidCheck)
@@ -108,6 +145,11 @@ func admitCheck(raw CheckEvidence, ident Identity, known map[string]bool) (Check
 		return CheckEvidence{}, err
 	}
 	check.Coverage = coverage
+	limitations, err := normalizeCheckLimitations(check.ID, check.Limitations)
+	if err != nil {
+		return CheckEvidence{}, err
+	}
+	check.Limitations = limitations
 	check.SchemaVersion = CheckSchemaVersion
 	check.Digest = checkDigest(check)
 	return check, nil
@@ -146,12 +188,18 @@ func normalizeCheckFiles(id string, files []string) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
+	if len(files) > MaxCheckFileEntries {
+		return nil, fmt.Errorf("%w: check %s lists %d files, over the %d-file limit", ErrInvalidCheck, id, len(files), MaxCheckFileEntries)
+	}
 	seen := make(map[string]bool, len(files))
 	out := make([]string, 0, len(files))
 	for _, name := range files {
 		norm, err := normalizePath(name)
 		if err != nil {
 			return nil, fmt.Errorf("%w: check %s: %v", ErrInvalidCheck, id, err)
+		}
+		if len(norm) > MaxCheckFilePathBytes {
+			return nil, fmt.Errorf("%w: check %s lists a %d-byte path, over the %d-byte limit", ErrInvalidCheck, id, len(norm), MaxCheckFilePathBytes)
 		}
 		if seen[norm] {
 			continue
@@ -166,6 +214,9 @@ func normalizeCheckFiles(id string, files []string) ([]string, error) {
 func normalizeCoverage(check CheckEvidence, known map[string]bool) ([]CheckCoverageNote, error) {
 	if len(check.Coverage) == 0 {
 		return nil, nil
+	}
+	if len(check.Coverage) > MaxCheckCoverageNotes {
+		return nil, fmt.Errorf("%w: check %s has %d coverage notes, over the %d-note limit", ErrInvalidCheck, check.ID, len(check.Coverage), MaxCheckCoverageNotes)
 	}
 	seen := make(map[string]bool, len(check.Coverage))
 	out := make([]CheckCoverageNote, 0, len(check.Coverage))
@@ -184,9 +235,33 @@ func normalizeCoverage(check CheckEvidence, known map[string]bool) ([]CheckCover
 			return nil, fmt.Errorf("%w: check %s covers unknown requirement %s", ErrInvalidCheck, check.ID, id)
 		}
 		seen[id] = true
-		out = append(out, CheckCoverageNote{RequirementID: id, Coverage: note.Coverage, Observed: strings.TrimSpace(note.Observed)})
+		observed, err := singleLineCheckText("the observed note of check "+check.ID+" for "+id, note.Observed, MaxCheckObservedBytes)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, CheckCoverageNote{RequirementID: id, Coverage: note.Coverage, Observed: observed})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RequirementID < out[j].RequirementID })
+	return out, nil
+}
+
+func normalizeCheckLimitations(id string, limits []string) ([]string, error) {
+	if len(limits) == 0 {
+		return nil, nil
+	}
+	if len(limits) > MaxCheckLimitations {
+		return nil, fmt.Errorf("%w: check %s has %d limitations, over the %d-limit", ErrInvalidCheck, id, len(limits), MaxCheckLimitations)
+	}
+	out := make([]string, 0, len(limits))
+	for _, limit := range limits {
+		text, err := singleLineCheckText("a limitation of check "+id, limit, MaxCheckLimitBytes)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			out = append(out, text)
+		}
+	}
 	return out, nil
 }
 

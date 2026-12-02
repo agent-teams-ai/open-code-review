@@ -56,9 +56,29 @@ func boundedRequest(t *testing.T, dir, base, head string, files []string, transp
 	}
 }
 
+// bundleObservation reads the observation id the baked bundle assigned to one
+// file. The model can only cite what the request actually showed it, so the test
+// takes the id from the same message the scripted model receives.
+func bundleObservation(t *testing.T, messages []llm.Message, path string) string {
+	t.Helper()
+	text := messageText(messages)
+	marker := "--- " + path + " (observation_id: "
+	start := strings.Index(text, marker)
+	if start < 0 {
+		t.Fatalf("the bundle does not expose an observation id for %s", path)
+	}
+	rest := text[start+len(marker):]
+	end := strings.Index(rest, ";")
+	if end < 0 {
+		t.Fatalf("the bundle header for %s is malformed", path)
+	}
+	return rest[:end]
+}
+
 // TestBoundedAssessmentUsesOneRequestAndNoSourceTools is the AFTER arm: the
 // evidence is assembled before the request, so the run cannot re-read source and
-// cannot iterate. An unexercised requirement is declared insufficient.
+// cannot iterate. R1 and R2 need both a source citation of the shown diff and a
+// corroborating exercised check; the unexercised export is declared insufficient.
 func TestBoundedAssessmentUsesOneRequestAndNoSourceTools(t *testing.T) {
 	isolateHome(t)
 	dir, base, head, files := boundedFixture(t)
@@ -72,14 +92,26 @@ func TestBoundedAssessmentUsesOneRequestAndNoSourceTools(t *testing.T) {
 				t.Fatalf("bounded run was offered source tool %s", def.Function.Name)
 			}
 		}
+		r1 := bundleObservation(t, req.Messages, "src/records.ts")
+		r2 := bundleObservation(t, req.Messages, "src/router.ts")
 		return ToolCallResponse(
+			Call("s1", ToolFinding, map[string]any{
+				"requirement_id": "R1", "evidence_kind": EvidenceSource, "path": "src/records.ts",
+				"observation_id": r1, "start_line": 1, "end_line": 1,
+				"claim": "the diff shows the records listing the route returns", "claim_kind": ClaimSatisfaction,
+			}),
+			Call("s2", ToolFinding, map[string]any{
+				"requirement_id": "R2", "evidence_kind": EvidenceSource, "path": "src/router.ts",
+				"observation_id": r2, "start_line": 1, "end_line": 1,
+				"claim": "the diff shows how timestamps are rendered", "claim_kind": ClaimSatisfaction,
+			}),
 			Call("f1", ToolFinding, map[string]any{
 				"requirement_id": "R1", "evidence_kind": EvidenceCheck, "check_id": "suite",
-				"claim": "the suite exercises the listing", "claim_kind": ClaimSatisfaction,
+				"claim": "the exercised listing assertions pass", "claim_kind": ClaimSatisfaction,
 			}),
 			Call("f2", ToolFinding, map[string]any{
 				"requirement_id": "R2", "evidence_kind": EvidenceCheck, "check_id": "suite",
-				"claim": "the suite exercises UTC rendering", "claim_kind": ClaimSatisfaction,
+				"claim": "the exercised UTC assertions pass", "claim_kind": ClaimSatisfaction,
 			}),
 			Call("f3", ToolResult, map[string]any{
 				"summary": "two requirements supported by the exercised checks; the export is not exercised",

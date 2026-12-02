@@ -5,7 +5,6 @@ package requirementstask
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/alibaba/open-code-review/internal/llm"
@@ -16,12 +15,16 @@ import (
 // guard, not a claim that everything left out was irrelevant.
 const DefaultMaxBundleBytes = 49152
 
+// maxCheckSectionBytes bounds the model-visible check section after per-field
+// limits. It is a last-resort aggregate guard, not a substitute for admission.
+const maxCheckSectionBytes = 65536
+
 // assessmentMessages builds the model-visible task message. It starts from the
 // same initial messages every run uses, then appends the evidence this run was
 // given: the check results always, and the candidate diff only when the run has
 // no source tools to fetch it.
 func assessmentMessages(identity Identity, inventory *Inventory, requirements []Requirement, maxRequests int,
-	ownerText string, derive bool, checks *CheckSet, diffs map[string]string, bounded bool, maxBundleBytes int) []llm.Message {
+	ownerText string, derive bool, checks *CheckSet, bundle []bundleSection, bounded bool) []llm.Message {
 	messages := initialMessages(identity, inventory, requirements, maxRequests, ownerText, derive)
 	last := len(messages) - 1
 	text, _ := messages[last].Content.(string)
@@ -29,10 +32,11 @@ func assessmentMessages(identity Identity, inventory *Inventory, requirements []
 	sb.WriteString(text)
 	renderCheckSection(&sb, checks)
 	if bounded {
-		renderBoundedEvidence(&sb, diffs, maxBundleBytes)
-		sb.WriteString("\nRecord one finding per requirement with submit_finding. When the supplied evidence\n")
-		sb.WriteString("establishes a requirement, cite the check by id with evidence_kind \"check\" and check_id.\n")
-		sb.WriteString("When the diff establishes it, cite a source observation. A requirement this evidence\n")
+		renderBoundedEvidence(&sb, bundle)
+		sb.WriteString("\nRecord one finding per requirement with submit_finding. When the diff establishes a\n")
+		sb.WriteString("requirement, cite that file's observation_id with evidence_kind \"source\" and the line\n")
+		sb.WriteString("range shown beside it. A passing check corroborates a source observation of the same\n")
+		sb.WriteString("requirement; it never establishes satisfaction by itself. A requirement this evidence\n")
 		sb.WriteString("cannot settle must be declared insufficient with the specific missing evidence.\n")
 	}
 	messages[last] = llm.NewTextMessage("user", sb.String())
@@ -49,8 +53,15 @@ func renderCheckSection(sb *strings.Builder, set *CheckSet) {
 	sb.WriteString("\nExecutable checks supplied with this task. They were run by the project, not by this investigation.\n")
 	sb.WriteString("A check is evidence only for the requirements it exercises. A green suite that does not\n")
 	sb.WriteString("reach a requirement says nothing about it, and missing coverage is not a violation.\n")
+	sb.WriteString("A passing check corroborates a source observation of the same requirement; it does not\n")
+	sb.WriteString("establish satisfaction on its own. A failing exercised check is direct evidence against it.\n")
 	statusCount := map[CheckStatus]int{}
+	sectionStart := sb.Len()
 	for _, id := range set.order {
+		if sb.Len()-sectionStart > maxCheckSectionBytes {
+			sb.WriteString("\n[Check section truncated at its aggregate size limit; the omitted checks are not evidence.]\n")
+			return
+		}
 		check := set.byID[id]
 		statusCount[check.Status]++
 		sb.WriteString("\n[" + check.ID + "] " + check.Command + "\n")
@@ -91,48 +102,32 @@ func renderCheckSection(sb *strings.Builder, set *CheckSet) {
 		statusCount[CheckUnavailable], statusCount[CheckExecutionError]))
 }
 
-// renderBoundedEvidence writes the candidate diff into the single assessment
-// request. Only authorized changed paths appear because the diff map is derived
-// from the pinned commits through the inventory gate.
-func renderBoundedEvidence(sb *strings.Builder, diffs map[string]string, limit int) {
-	if limit <= 0 {
-		limit = DefaultMaxBundleBytes
-	}
+// renderBoundedEvidence writes the visible bundle into the single assessment
+// request. Every file carries the observation id and line range that may be
+// cited, so a source finding is a citation of bytes the model was shown rather
+// than a path it named. Only authorized changed paths appear because the bundle
+// is derived from the pinned commits through the inventory gate.
+func renderBoundedEvidence(sb *strings.Builder, bundle []bundleSection) {
 	sb.WriteString("\nBounded assessment: this request has no read, find, search or diff tools.\n")
 	sb.WriteString("The diff below and the check results above are the complete evidence for this request.\n")
+	sb.WriteString("Each file names the observation_id and line range that may be cited as source evidence.\n")
 	sb.WriteString("If they cannot establish a requirement, record it as insufficient and name the missing\n")
 	sb.WriteString("evidence. Do not infer that something is absent because this diff does not show it.\n")
-	if len(diffs) == 0 {
+	if len(bundle) == 0 {
 		sb.WriteString("\nCandidate diff: unavailable (the candidate has no base revision or no changed authorized file).\n")
 		return
 	}
-	paths := make([]string, 0, len(diffs))
-	for name := range diffs {
-		paths = append(paths, name)
-	}
-	sort.Strings(paths)
 	sb.WriteString("\nCandidate diff (base to head, authorized changed files only):\n")
-	remaining := limit
-	for _, name := range paths {
-		if remaining <= 0 {
-			sb.WriteString("\n[Bundle budget exhausted: the remaining changed files were not shown. This omission is not evidence of absence.]\n")
-			return
+	for _, section := range bundle {
+		if section.Path == "" {
+			sb.WriteString("\n" + section.Text)
+			continue
 		}
-		text := diffs[name]
-		header := "\n--- " + name + "\n"
-		if len(header)+len(text) > remaining {
-			keep := remaining - len(header) - 200
-			if keep < 0 {
-				keep = 0
-			}
-			keep = runeBoundary(text, keep)
-			text = text[:keep] + fmt.Sprintf("\n[TRUNCATED: %d bytes of this file's diff were not shown.]\n", len(diffs[name])-keep)
-		}
-		sb.WriteString(header)
-		sb.WriteString(text)
-		if !strings.HasSuffix(text, "\n") {
+		sb.WriteString(fmt.Sprintf("\n--- %s (observation_id: %s; lines 1-%d)\n",
+			section.Path, section.ObservationID, bundleLineCount(section.Text)))
+		sb.WriteString(section.Text)
+		if !strings.HasSuffix(section.Text, "\n") {
 			sb.WriteString("\n")
 		}
-		remaining -= len(header) + len(text)
 	}
 }

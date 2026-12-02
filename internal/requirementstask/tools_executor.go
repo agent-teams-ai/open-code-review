@@ -54,6 +54,11 @@ type Executor struct {
 	// checkClaims counts the accepted check claims per requirement so a
 	// contradiction between two definitive check conclusions is detectable.
 	checkClaims map[string]map[string]int
+	// sourceSatisfactions names the requirements a source observation supported.
+	// A check claim is corroboration for one of these, never a substitute: a
+	// green suite and its author's coverage claim are not an independent reading
+	// of the required behaviour.
+	sourceSatisfactions map[string]bool
 	// Coverage counters.
 	searches  []string
 	truncated int
@@ -74,6 +79,7 @@ func newExecutor(runID string, identity Identity, inv *Inventory, reg *tool.Regi
 		reqs:      make(map[string]*RequirementStatus, len(reqs)),
 		specs:     make(map[string]Requirement, len(reqs)),
 		revisions: make(map[string]string), insufficient: make(map[string]string),
+		sourceSatisfactions: make(map[string]bool),
 	}
 	for _, req := range reqs {
 		e.specs[req.ID] = req
