@@ -63,3 +63,15 @@ func TestInitialMessagesWithoutOwnerText(t *testing.T) {
 		t.Errorf("empty owner text produced an owner section:\n%s", prompt)
 	}
 }
+
+func TestIntentPromptReconcilesChangedBaseContracts(t *testing.T) {
+	for _, want := range []string{
+		"Before adding or revising a `preserved_contract`, reconcile it with the owner\n  task and any corresponding head-side change you have observed.",
+		"A base behaviour\n  is not mandatory merely because it existed if the candidate deliberately replaces\n  it to meet the task or another source-established safety constraint.",
+		"Preserve\n  unchanged behaviour when it remains applicable; otherwise keep the uncertainty\n  explicit rather than inventing a mandatory obligation.",
+	} {
+		if !strings.Contains(intentPrompt, want) {
+			t.Errorf("intent prompt is missing %q", want)
+		}
+	}
+}

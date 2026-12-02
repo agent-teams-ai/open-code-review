@@ -19,6 +19,12 @@ How to derive the obligations:
     the contract it is judged against.
   - `implied`: a step the stated goal cannot be met without. Cite the observation
     that shows why it is necessary.
+- Before adding or revising a `preserved_contract`, reconcile it with the owner
+  task and any corresponding head-side change you have observed. A base behaviour
+  is not mandatory merely because it existed if the candidate deliberately replaces
+  it to meet the task or another source-established safety constraint. Preserve
+  unchanged behaviour when it remains applicable; otherwise keep the uncertainty
+  explicit rather than inventing a mandatory obligation.
 - One obligation is one behaviour. Use `clause_of` for parts of one composite
   obligation rather than inventing a flat list of near-duplicates.
 - When the task concerns a report, result or other produced artifact, state an
