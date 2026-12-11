@@ -67,6 +67,55 @@ jobs:
       - name: Run native tests with race detector
         run: make test
 
+      # The requirements investigator's end-to-end cases need the frozen
+      # quota-service fixture, which lives in the Task Verification repository.
+      # Without it every case skips, and a green job would then be evidence of
+      # nothing. This step materializes the pinned fixture and runs the cases in
+      # qualification mode, where a missing fixture is a hard failure.
+      - name: Qualify the requirements investigator against the frozen fixture
+        env:
+          FIXTURE_COMMIT: d6b8345507e80894cad1e519c591f6733f61a1e3
+          # Every case writes its own result document here, and the step below
+          # publishes them: a case that ran but left no reviewable document is not
+          # evidence a reviewer can check.
+          REQUIREMENTS_E2E_OUT: ${{ runner.temp }}/requirements-e2e
+        run: |
+          set -euo pipefail
+          tv="$RUNNER_TEMP/task-verification"
+          git clone --quiet --no-checkout https://github.com/agent-teams-ai/task-verification.git "$tv"
+          git -C "$tv" checkout --quiet "$FIXTURE_COMMIT"
+          [[ "$(git -C "$tv" rev-parse HEAD)" == "$FIXTURE_COMMIT" ]]
+          for variant in S1 S2 S3 S7; do
+            bash "$tv/d4/tools/materialize.sh" "$RUNNER_TEMP/fixtures/$variant" "$variant"
+          done
+          mkdir -p "$REQUIREMENTS_E2E_OUT"
+          REQUIREMENTS_FIXTURE_ROOT="$RUNNER_TEMP/fixtures" \
+          REQUIREMENTS_FIXTURE_MANIFEST="$tv/d4/candidates/match.json" \
+          REQUIREMENTS_FIXTURE_TASK="$tv/d4/tasks/quota-rollover.json" \
+          REQUIREMENTS_QUALIFICATION=1 \
+            go test -count=1 -race -v -run 'TestP2B' ./internal/requirementstask/ | tee "$RUNNER_TEMP/e2e.log"
+          [[ "$(grep -c '^--- PASS: TestP2B' "$RUNNER_TEMP/e2e.log")" -ge 9 ]]
+          # The comparison gate itself is part of the qualification: it must
+          # reject the frozen counterexamples, and it must accept a case whose
+          # frozen expectation is legitimately uncertain.
+          node "$tv/d4/scripts/check-fail-closed.mjs" "$tv/d4/oracle/variants.json"             "$tv/d4/candidates/match.json" "$tv/d4/scripts/compare-results.mjs" "$RUNNER_TEMP/fail-closed"
+          node "$tv/d4/scripts/check-uncertainty.mjs" "$tv/d4/scripts/compare-results.mjs" "$RUNNER_TEMP/uncertainty"
+
+      # The per-case result bundles are the reviewer-visible evidence for the nine
+      # fixture-backed cases. They are uploaded whether the step above passed or
+      # failed, so a failing case is inspectable instead of only reported, and the
+      # test step's own exit status is what fails the job.
+      - name: Retain requirements per-case result bundles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: requirements-e2e-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/requirements-e2e
+            ${{ runner.temp }}/e2e.log
+
       - name: Check native dependencies for reachable vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
 
