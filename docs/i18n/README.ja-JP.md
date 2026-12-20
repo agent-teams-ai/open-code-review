@@ -3,6 +3,8 @@
 このブランチは `agent-teams-ai` が利用するネイティブ OpenCodeReview CLI を管理し、上流の履歴と ReviewRouter で管理されていたマネージドモードの変更を保持します。
 ビルド入力、検証、リリースの来歴、上流の更新手順については[フォークの管理ガイド](../managed-fork.md)を参照してください。
 
+[Agent Teams Desktop との統合計画（ロシア語）](https://github.com/777genius/agent-teams-ai/blob/main/docs/plans/task-verification-gateway.md)では、OCR がタスク検証（Task Verification）で Gateway をどのように利用する予定かを説明しています。
+
 以下は上流のドキュメントです。npm パッケージ、エディター拡張、ウェブサイト、ベンチマークの主張は上流プロジェクトのものです。
 このフォークのビルドとリリースの対象範囲は管理ガイドに記載しています。
 

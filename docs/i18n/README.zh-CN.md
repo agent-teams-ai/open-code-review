@@ -3,6 +3,8 @@
 此分支由 `agent-teams-ai` 维护原生 OpenCodeReview CLI，保留上游历史以及原先由 ReviewRouter 维护的托管模式修改。
 构建输入、验证、发布来源和上游更新流程见[托管分支指南](../managed-fork.md)。
 
+[Agent Teams Desktop 集成计划（俄语）](https://github.com/777genius/agent-teams-ai/blob/main/docs/plans/task-verification-gateway.md)介绍了 OCR 将如何通过 Gateway 进行任务验证（Task Verification）。
+
 以下文档保留自上游。其中的 npm 包、编辑器扩展、网站和基准测试结论属于上游项目。
 本分支的构建和发布范围以托管分支指南为准。
 
