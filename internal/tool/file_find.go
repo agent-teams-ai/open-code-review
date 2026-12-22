@@ -131,13 +131,17 @@ func (p *FileFindProvider) listGitFiles(parentCtx context.Context) ([]string, er
 	var output []byte
 	var err error
 
-	// core.quotepath=false reports non-ASCII paths literally instead of as
-	// quoted octal escapes, which file_find cannot match and file_read cannot open.
+	// Paths are read as a NUL-delimited stream (-z). Git quotes any unusual name
+	// — a tab, a quote, a newline — when it writes them one per line, so a
+	// line-oriented listing would yield a display spelling that is not the path:
+	// `"a\\tb.ts"` would not match the exclusion entry `a<TAB>b.ts` and the name
+	// would be disclosed. -z also keeps non-ASCII names literal, which is why
+	// core.quotepath stays disabled for the listing it does print.
 	var args []string
 	if ref := p.FileReader.Ref; ref != "" {
-		args = []string{"-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "--end-of-options", ref}
+		args = []string{"-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", "--end-of-options", ref}
 	} else {
-		args = []string{"-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"}
+		args = []string{"-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"}
 	}
 
 	if p.FileReader.Runner != nil {
@@ -163,17 +167,19 @@ func (p *FileFindProvider) listGitFiles(parentCtx context.Context) ([]string, er
 	}
 
 	var files []string
-	lines := bytes.Split(bytes.TrimRight(output, "\n"), []byte{'\n'})
-	for _, line := range lines {
-		if len(line) > 0 {
-			s := string(line)
-			// Skip binary-like files that lack meaningful extensions patterns
-			// and filter out paths in common generated/artifact directories.
-			if shouldSkipFile(s) {
-				continue
-			}
-			files = append(files, s)
+	for _, name := range bytes.Split(output, []byte{0}) {
+		if len(name) == 0 {
+			continue
 		}
+		// The name is the exact byte sequence git reports, so it compares equal
+		// to the exclusion entry and to the path file_read would open.
+		s := string(name)
+		// Skip binary-like files that lack meaningful extensions patterns
+		// and filter out paths in common generated/artifact directories.
+		if shouldSkipFile(s) {
+			continue
+		}
+		files = append(files, s)
 	}
 	return files, nil
 }
