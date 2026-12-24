@@ -1,0 +1,32 @@
+name: OCR evaluation preparation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  preparation:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'agent-teams-ai/open-code-review' &&
+      github.event.pull_request.head.repo.full_name == 'agent-teams-ai/open-code-review' &&
+      github.event.pull_request.base.repo.full_name == 'agent-teams-ai/open-code-review' &&
+      github.event.pull_request.head.ref == 'tv-r68/github-hosted-evaluation-preparation' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read host capabilities
+        run: python3 -I -B tools/evaluation/runner_probe.py
+      - name: Check frozen evaluation configuration
+        run: python3 -I -B tools/evaluation/check_contract.py
+      - name: Test collector with synthetic files
+        run: python3 -E -s -B -m unittest discover -s tools/evaluation -p test_collector.py
