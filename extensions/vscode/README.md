@@ -50,6 +50,12 @@ A VS Code code-review extension built on the [`open-code-review`](https://www.np
 - VS Code ≥ 1.74.
 - A globally available `ocr` CLI (see "Prerequisites" above) — the extension is essentially a GUI front-end for `ocr`.
 
+The declared VS Code engine floor is `^1.74.0`, while the retained Yarn lockfile
+resolves a newer `@types/vscode`. Realign the engine and type definitions
+deliberately before claiming compatibility with the minimum engine. Regular
+Dependabot version PRs are disabled for this maintained fork; security fixes
+remain enabled, including for `@types/vscode`.
+
 ### Start the dev environment
 
 ```bash

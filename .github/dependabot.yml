@@ -4,6 +4,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0
     groups:
       go-dependencies:
         patterns:
@@ -13,6 +14,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0
     groups:
       actions:
         patterns:
@@ -22,12 +24,7 @@ updates:
     directory: /extensions/vscode
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
-    ignore:
-      # yarn.lock already resolves @types/vscode far above the declared
-      # engines.vscode floor (^1.74.0). Realign the two deliberately rather
-      # than let a bot churn a version no CI job builds or type-checks.
-      - dependency-name: "@types/vscode"
+    open-pull-requests-limit: 0
     groups:
       vscode-dependencies:
         patterns:
