@@ -111,7 +111,7 @@ in experiment evidence.
 
 `tools/managed/build.sh` is the fork's build entrypoint and
 `tools/managed/qualify.sh` is its model-free qualification entrypoint. On
-Linux/amd64 with Go 1.26.11 on `PATH`, run from a clean, committed checkout:
+Linux/amd64 with Go 1.26.12 on `PATH`, run from a clean, committed checkout:
 
 ```sh
 tools/managed/build.sh
@@ -129,7 +129,7 @@ repeat. Build with the declared toolchain; do not silently build the newest
 upstream revision or select a different Go release.
 
 [`tools/managed/release.env`](../tools/managed/release.env) owns the managed
-version and exact toolchain inputs. The root `go.mod` requires Go 1.26.11, and
+version and exact toolchain inputs. The root `go.mod` requires Go 1.26.12, and
 CI installs that declared version. The qualification wrapper checks the exact
 release toolchain pin; its harness then checks that the manifest records the
 same Go version used to compile the harness. The first fork build is
@@ -236,3 +236,16 @@ Version `1.14.0-rr.1` is a candidate only, not a release or a consumer
 migration. The original 1.13.1 import, provenance and approved binary
 remain immutable. Native CI, four-case model-free E2E and a code review
 must pass before merge or publication.
+
+## December 2026 dependency baseline
+
+Future managed builds use Go 1.26.12 and golang.org/x/net v0.64.0, the
+minimum fixed versions reported by managed CI on PR #14. The supported Go
+1.26 line is retained; the unrelated SDK and UI updates proposed in PR #13
+are not required for this correction. Transitive module versions follow
+x/net's declared requirements. The dependency gate remains unchanged.
+
+The candidate identity is now `1.14.0-rr.2` because a toolchain change produces
+a new artifact. This does not publish a release or advance any consumer. The
+published `ocr-v1.14.0-rr.1`, its source, assets and recorded toolchain remain
+unchanged, as do the earlier import and reproduction records.
