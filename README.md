@@ -5,6 +5,9 @@ its upstream history and the managed changes originally carried by ReviewRouter.
 See the [managed fork guide](docs/managed-fork.md) for build inputs, qualification,
 release provenance and upstream updates.
 
+The [Agent Teams Desktop integration plan (in Russian)](https://github.com/777genius/agent-teams-ai/blob/main/docs/plans/task-verification-gateway.md)
+explains how OCR will use the Gateway for Task Verification.
+
 The documentation below is retained from upstream. Its npm packages, editor
 extensions, website and benchmark claims describe upstream. Use the managed
 fork guide for this fork's build and release scope.

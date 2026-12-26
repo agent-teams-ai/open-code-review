@@ -3,6 +3,8 @@
 이 브랜치는 `agent-teams-ai`의 네이티브 OpenCodeReview CLI를 유지하며, 업스트림 이력과 기존 ReviewRouter에서 관리하던 관리 모드 변경 사항을 보존합니다.
 빌드 입력, 검증, 릴리스 출처 및 업스트림 업데이트 절차는 [포크 관리 가이드](../managed-fork.md)를 참조하세요.
 
+[Agent Teams Desktop 통합 계획(러시아어)](https://github.com/777genius/agent-teams-ai/blob/main/docs/plans/task-verification-gateway.md)에서는 OCR이 작업 검증(Task Verification)에 Gateway를 어떻게 사용할 예정인지 설명합니다.
+
 아래 문서는 업스트림에서 유지한 문서입니다. npm 패키지, 편집기 확장, 웹사이트 및 벤치마크 주장은 업스트림 프로젝트에 해당합니다.
 이 포크의 빌드 및 릴리스 범위는 포크 관리 가이드에 설명되어 있습니다.
 
