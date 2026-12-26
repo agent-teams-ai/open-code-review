@@ -29,8 +29,11 @@ cat > "$fixture_root/bin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$FIXTURE_STATE/requests.log"
+# A mock failure is never evidence that the publisher rejected bad input.
+trap 'if (( $? != 0 )); then touch "$FIXTURE_STATE/mock-error"; fi' EXIT
 
 not_found() {
+  trap - EXIT
   if [[ "$FAKE_CASE" == preflight_error ]]; then
     printf 'HTTP/2.0 403 Forbidden\n'
   else
@@ -47,7 +50,7 @@ case "$1" in
     shift
     query='.'
     if (( $# > 0 )); then
-      [[ "$1" == --jq && $# == 2 ]]
+      [[ "$1" == --jq && $# == 2 ]] || exit 1
       query="$2"
     fi
     case "$endpoint" in
@@ -83,12 +86,27 @@ case "$1" in
     esac
     ;;
   release)
+    [[ "$3" == "ocr-v$RELEASE_VERSION" ]] || exit 1
     case "$2" in
       create)
+        shift 3
+        expected=(
+          candidate/opencodereview-linux-amd64 candidate/opencodereview-linux-amd64.sha256
+          candidate/MANIFEST candidate/qualification.json
+          candidate/LICENSE candidate/NOTICE candidate/ReviewRouter-LICENSE
+          --draft --target "$EXPECTED_SOURCE_SHA"
+          --title "Managed OpenCodeReview $RELEASE_VERSION"
+          --notes-file "$RUNNER_TEMP/release-notes.md"
+        )
+        [[ $# == ${#expected[@]} ]] || exit 1
+        for arg in "${expected[@]}"; do
+          [[ "$1" == "$arg" ]] || exit 1
+          shift
+        done
         touch "$FIXTURE_STATE/created"
         ;;
       download)
-        [[ "$4" == --dir && -f "$FIXTURE_STATE/created" ]]
+        [[ "$4" == --dir && -f "$FIXTURE_STATE/created" ]] || exit 1
         mkdir "$5"
         cp candidate/* "$5/"
         if [[ "$FAKE_CASE" == corrupt_asset ]]; then
@@ -96,11 +114,11 @@ case "$1" in
         fi
         ;;
       view)
-        [[ "$4" == --json && "$5" == databaseId && "$6" == --jq && "$7" == .databaseId ]]
+        [[ "$4" == --json && "$5" == databaseId && "$6" == --jq && "$7" == .databaseId ]] || exit 1
         if [[ "$FAKE_CASE" == invalid_id ]]; then printf 'null\n'; else printf '42\n'; fi
         ;;
       edit)
-        [[ "$4" == --draft=false ]]
+        [[ "$4" == --draft=false ]] || exit 1
         touch "$FIXTURE_STATE/published"
         ;;
       *)
@@ -155,6 +173,11 @@ for case_name in valid invalid_id wrong_source wrong_tag not_draft missing_asset
     status=0
   else
     status=$?
+  fi
+  if [[ -f "$case_dir/mock-error" ]]; then
+    cat "$case_dir/requests.log" "$case_dir/output.log" >&2
+    echo "Unexpected mock invocation in $case_name." >&2
+    exit 1
   fi
   if [[ "$case_name" == valid ]]; then
     if [[ "$status" != 0 || ! -f "$case_dir/published" ]]; then

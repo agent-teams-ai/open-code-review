@@ -94,7 +94,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          [[ "$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_SOURCE_SHA" ]]
+          [[ "$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq .object.sha)" == "$EXPECTED_SOURCE_SHA" ]] || exit 1
           release_tag="ocr-v${RELEASE_VERSION}"
           for endpoint in "git/ref/tags/${release_tag}" "releases/tags/${release_tag}"; do
             response="${RUNNER_TEMP}/existing-release-response"
@@ -138,12 +138,12 @@ jobs:
             cmp "candidate/${asset}" "${RUNNER_TEMP}/remote-draft/${asset}"
           done
           release_id="$(gh release view "$release_tag" --json databaseId --jq .databaseId)"
-          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]] || exit 1
           gh api "repos/${GH_REPO}/releases/${release_id}" \
             --jq '{draft, tag_name, target_commitish, assets: [.assets[].name]}' > "${RUNNER_TEMP}/draft.json"
           jq -e --arg source "$EXPECTED_SOURCE_SHA" --arg tag "$release_tag" \
             '.draft == true and .tag_name == $tag and .target_commitish == $source and (.assets | sort) == (["LICENSE", "NOTICE", "ReviewRouter-LICENSE", "MANIFEST", "opencodereview-linux-amd64", "opencodereview-linux-amd64.sha256", "qualification.json"] | sort)' \
             "${RUNNER_TEMP}/draft.json"
           gh release edit "$release_tag" --draft=false
-          [[ "$(gh api "repos/${GH_REPO}/git/ref/tags/${release_tag}" --jq .object.sha)" == "$EXPECTED_SOURCE_SHA" ]]
-          [[ "$(gh api "repos/${GH_REPO}/releases/tags/${release_tag}" --jq .draft)" == false ]]
+          [[ "$(gh api "repos/${GH_REPO}/git/ref/tags/${release_tag}" --jq .object.sha)" == "$EXPECTED_SOURCE_SHA" ]] || exit 1
+          [[ "$(gh api "repos/${GH_REPO}/releases/tags/${release_tag}" --jq .draft)" == false ]] || exit 1
