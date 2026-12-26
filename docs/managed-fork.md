@@ -228,11 +228,12 @@ Action parser pin. Hosting migration may change where the same bytes are
 downloaded; it must not silently change the evaluated implementation. Future
 fork versions can be evaluated as explicitly versioned follow-up experiments.
 
-## Upstream 1.14.0 synchronization (candidate)
+## Upstream 1.14.0 synchronization
 
 Target: `alibaba/open-code-review@39515dca6161fb7fd176d87704b2b10e5f7a0c36`.
 This merges upstream history and retains managed ReviewRouter extensions.
-Version `1.14.0-rr.1` is a candidate only, not a release or a consumer
-migration. The original 1.13.1 import, provenance and approved binary
-remain immutable. Native CI, four-case model-free E2E and a code review
-must pass before merge or publication.
+The [managed 1.14.0-rr.1 release](https://github.com/agent-teams-ai/open-code-review/releases/tag/ocr-v1.14.0-rr.1)
+was published on 2026-11-27 from `5da4f4f9f2ef08a3a9f0f77a09e7252ab3647a54`.
+Consumer adoption requires a separate decision. The original 1.13.1 import,
+provenance and approved binary remain immutable. Native CI, four-case
+model-free E2E and a code review must pass before merge or publication.
