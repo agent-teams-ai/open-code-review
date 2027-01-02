@@ -50,22 +50,49 @@ func TestManagedAnthropicTerminalProof(t *testing.T) {
 }
 
 func TestManagedAnthropicEndpoint(t *testing.T) {
-	cfg := `{"provider":"reviewrouter","language":"en","telemetry":{"enabled":false},"custom_providers":{"reviewrouter":{"protocol":"anthropic","url":"http://127.0.0.1:8787","api_key":"Bearer fixture-capability","model":"admitted-model","timeout_sec":15,"extra_body":{"output_config":{"effort":"high"}}}}}`
-	endpoint, err := resolveManaged(t, cfg)
+	endpoint, err := resolveManagedEntry(managedAnthropicFixtureEntry(), managedFixtureOptions(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertManagedAnthropicEndpoint(t, endpoint)
+}
+
+func managedAnthropicFixtureEntry() managedProviderEntry {
+	entry := managedFixtureEntry()
+	entry.Protocol = "anthropic"
+	entry.APIKey = "Bearer fixture-capability"
+	entry.TimeoutSec = 15
+	entry.ExtraBody = map[string]any{"output_config": map[string]any{"effort": "high"}}
+	return entry
+}
+
+func assertManagedAnthropicEndpoint(t *testing.T, endpoint ResolvedEndpoint) {
+	t.Helper()
 	if endpoint.Protocol != ProtocolAnthropic || endpoint.RequiresStreaming || !endpoint.StrictTerminal || endpoint.MaxRetries == nil || *endpoint.MaxRetries != 0 || endpoint.Token != "fixture-capability" {
 		t.Fatalf("unexpected managed native endpoint: %+v", endpoint)
 	}
-	for _, body := range []map[string]any{
-		{"system": "override"}, {"service_tier": "default"},
-		{"output_config": map[string]any{"effort": "ultra"}},
-		{"output_config": map[string]any{"effort": "high", "format": "override"}},
+	if endpoint.Provider != ManagedProviderName || endpoint.Model != "admitted-model" || endpoint.URL != "http://127.0.0.1:8787" || endpoint.Timeout != 15*time.Second {
+		t.Errorf("unexpected managed Anthropic identity or timeout: %+v", endpoint)
+	}
+}
+
+func TestManagedAnthropicBodyPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"system", map[string]any{"system": "override"}, `managed Anthropic extra_body key "system" is not allowed`},
+		{"service_tier", map[string]any{"service_tier": "default"}, `managed Anthropic extra_body key "service_tier" is not allowed`},
+		{"effort", map[string]any{"output_config": map[string]any{"effort": "ultra"}}, "managed Anthropic effort is not allowlisted"},
+		{"format", map[string]any{"output_config": map[string]any{"effort": "high", "format": "override"}}, "managed Anthropic output_config requires only effort"},
 	} {
-		if _, err := validateManagedAnthropicExtraBody(body); err == nil {
-			t.Fatalf("accepted override: %v", body)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			entry := managedAnthropicFixtureEntry()
+			entry.ExtraBody = tc.body
+			endpoint, err := resolveManagedEntry(entry, managedFixtureOptions(t))
+			requireManagedRejection(t, endpoint, err, tc.want)
+		})
 	}
 }
 
