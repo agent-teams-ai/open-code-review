@@ -4,291 +4,195 @@
 package llm
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
 	"testing"
 	"time"
 )
 
-const validManagedConfig = `{
-  "provider": "reviewrouter",
-  "language": "en",
-  "telemetry": { "enabled": false },
-  "custom_providers": {
-    "reviewrouter": {
-      "protocol": "openai-responses",
-      "url": "http://127.0.0.1:8787",
-      "api_key": "Bearer deadbeefcafebabe",
-      "model": "admitted-model",
-      "timeout_sec": 300,
-      "extra_body": { "service_tier": "default", "reasoning": { "effort": "xhigh" } }
-    }
-  }
-}`
+func managedFixtureEntry() managedProviderEntry {
+	return managedProviderEntry{
+		Protocol: "openai-responses", URL: "http://127.0.0.1:8787", APIKey: "Bearer deadbeefcafebabe",
+		Model: "admitted-model", TimeoutSec: 300,
+		ExtraBody: map[string]any{"service_tier": "default", "reasoning": map[string]any{"effort": "xhigh"}},
+	}
+}
 
-// writeManagedConfig writes cfg into a private-mode config file and returns its
-// path. The file mode is the managed contract's 0600 unless overridden after.
-func writeManagedConfig(t *testing.T, cfg string) string {
+func managedFixtureConfig(entry managedProviderEntry) managedConfigFile {
+	return managedConfigFile{Provider: ManagedProviderName, CustomProviders: map[string]managedProviderEntry{ManagedProviderName: entry}}
+}
+
+func managedFixtureJSON(t *testing.T, cfg managedConfigFile) []byte {
+	t.Helper()
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func writeManagedFixture(t *testing.T, data []byte, mode os.FileMode) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+	if err := os.WriteFile(path, data, mode); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
 
-func resolveManaged(t *testing.T, cfg string) (ResolvedEndpoint, error) {
+func clearManagedFixtureEnv(t *testing.T) {
 	t.Helper()
-	// Clear every rejected override so the ambient environment cannot trip the
-	// contract from outside the fixture.
-	for _, name := range managedEnvRejects {
-		t.Setenv(name, "")
+	for _, key := range managedEnvRejects {
+		t.Setenv(key, "")
 	}
-	return ResolveManagedEndpoint(writeManagedConfig(t, cfg), ResolveOptions{
-		Provider: ManagedProviderName,
-		Context:  t.Context(),
-		Managed:  true,
-	})
 }
 
-// TestResolveManagedEndpointContract pins the typed managed endpoint baseline
-// (plan §5.1, §7.1): controlled config only, one Bearer strip, streaming
-// Responses without sampling params, explicit zero retries, no ChatGPT plan.
-func TestResolveManagedEndpointContract(t *testing.T) {
-	ep, err := resolveManaged(t, validManagedConfig)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
+func managedFixtureOptions(t *testing.T) ResolveOptions {
+	return ResolveOptions{Provider: ManagedProviderName, Context: t.Context(), Managed: true}
+}
+
+func managedDiagnosticMatches(err error, want string) bool {
+	return err != nil && err.Error() == want
+}
+
+func requireManagedRejection(t *testing.T, endpoint ResolvedEndpoint, err error, want string) {
+	t.Helper()
+	if !managedDiagnosticMatches(err, want) {
+		t.Fatalf("diagnostic = %v; want exactly %q", err, want)
 	}
-	if ep.URL != "http://127.0.0.1:8787" {
-		t.Errorf("url = %q, want bare base URL", ep.URL)
+	if !reflect.DeepEqual(endpoint, ResolvedEndpoint{}) {
+		t.Fatal("rejection returned a nonzero endpoint")
 	}
-	if ep.Token != "deadbeefcafebabe" {
-		t.Errorf("token = %q, want raw capability after one Bearer strip", ep.Token)
-	}
-	if ep.Model != "admitted-model" || ep.Provider != ManagedProviderName || ep.Protocol != ProtocolOpenAIResponses {
-		t.Errorf("identity = %+v", ep)
+	t.Logf("diagnostic: %s", err)
+}
+
+func managedPrivacyDiagnostic(path string, mode os.FileMode) string {
+	return fmt.Sprintf("managed mode requires a private config file: %s must not be group/world accessible (mode %04o)", path, mode)
+}
+
+func assertManagedResponsesEndpoint(t *testing.T, ep ResolvedEndpoint) {
+	t.Helper()
+	if ep.URL != "http://127.0.0.1:8787" || ep.Token != "deadbeefcafebabe" || ep.Model != "admitted-model" ||
+		ep.Provider != ManagedProviderName || ep.Protocol != ProtocolOpenAIResponses || ep.Source != "managed:reviewrouter" {
+		t.Errorf("unexpected managed Responses identity: %+v", ep)
 	}
 	if !ep.RequiresStreaming || !ep.RejectsSamplingParams || !ep.StrictTerminal || ep.ChatGPTPlan {
-		t.Errorf("transport flags = %+v", ep)
+		t.Errorf("unexpected transport flags: %+v", ep)
 	}
 	if ep.MaxRetries == nil || *ep.MaxRetries != 0 {
-		t.Errorf("MaxRetries = %v, want explicit 0", ep.MaxRetries)
+		t.Errorf("MaxRetries = %v; want explicit zero", ep.MaxRetries)
 	}
-	if ep.Timeout != 300*time.Second {
-		t.Errorf("timeout = %v", ep.Timeout)
-	}
-	if len(ep.ExtraBody) != 2 {
-		t.Errorf("extra_body = %v", ep.ExtraBody)
+	if ep.Timeout != 300*time.Second || !reflect.DeepEqual(ep.ExtraBody, managedFixtureEntry().ExtraBody) {
+		t.Errorf("unexpected timeout or extra body: %v, %v", ep.Timeout, ep.ExtraBody)
 	}
 }
 
-// TestResolveManagedEndpointRejects covers every knob that must never reach the
-// controlled endpoint (plan §5.1): inherited credentials, command execution,
-// header injection, transport switching and non-canonical URLs.
-func TestResolveManagedEndpointRejects(t *testing.T) {
-	withEntry := func(body string) string {
-		return `{"provider":"reviewrouter","custom_providers":{"reviewrouter":{` + body + `}}}`
+func TestResolveManagedEndpointContract(t *testing.T) {
+	ep, err := resolveManagedEntry(managedFixtureEntry(), managedFixtureOptions(t))
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertManagedResponsesEndpoint(t, ep)
+}
+
+const managedDoublePrefixDiagnostic = `managed mode: api_key is double-prefixed; expected a single "Bearer " prefix`
+
+func TestResolveManagedEndpointRejects(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		cfg     string
-		env     map[string]string
-		wantErr string
+		name   string
+		change func(*managedProviderEntry)
+		want   string
 	}{
-		{
-			name:    "wrong provider name",
-			cfg:     `{"provider":"openai","custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10}}}`,
-			wantErr: "requires config provider",
-		},
-		{
-			name:    "missing custom provider entry",
-			cfg:     `{"provider":"reviewrouter","custom_providers":{}}`,
-			wantErr: "requires custom_providers.reviewrouter",
-		},
-		{
-			name:    "extra custom provider",
-			cfg:     `{"provider":"reviewrouter","custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10},"other":{"url":"http://x"}}}`,
-			wantErr: "rejects custom provider",
-		},
-		{
-			name:    "providers section",
-			cfg:     `{"provider":"reviewrouter","providers":{"openai":{"api_key":"k"}},"custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10}}}`,
-			wantErr: "rejects the providers section",
-		},
-		{
-			name:    "llm section",
-			cfg:     `{"provider":"reviewrouter","llm":{"mcp_servers":{"x":{"command":"sh"}}},"custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10}}}`,
-			wantErr: "rejects the llm section",
-		},
-		{
-			name:    "top-level model override",
-			cfg:     `{"provider":"reviewrouter","model":"other","custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10}}}`,
-			wantErr: "rejects a top-level model override",
-		},
-		{
-			name:    "telemetry enabled",
-			cfg:     `{"provider":"reviewrouter","telemetry":{"enabled":true},"custom_providers":{"reviewrouter":{"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10}}}`,
-			wantErr: "telemetry.enabled=false",
-		},
-		{
-			name:    "api_key_cmd",
-			cfg:     withEntry(`"api_key_cmd":"cat secret","protocol":"openai-responses","url":"http://127.0.0.1:1","model":"m","timeout_sec":10`),
-			wantErr: "rejects api_key_cmd",
-		},
-		{
-			name:    "auth_header override",
-			cfg:     withEntry(`"auth_header":"X-Api-Key","protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "rejects auth_header",
-		},
-		{
-			name:    "extra_headers",
-			cfg:     withEntry(`"extra_headers":{"X-Trace":"1"},"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "rejects extra_headers",
-		},
-		{
-			name:    "retry_codes",
-			cfg:     withEntry(`"retry_codes":[500],"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "rejects retry_codes",
-		},
-		{
-			name:    "ambient aws auth",
-			cfg:     withEntry(`"aws_profile":"p","protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "rejects ambient auth",
-		},
-		{
-			name:    "wrong protocol",
-			cfg:     withEntry(`"protocol":"openai-chat-completions","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: `requires protocol "openai-responses"`,
-		},
-		{
-			name:    "url carries /v1",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1/v1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "without a /v1 or /responses suffix",
-		},
-		{
-			name:    "url carries /responses",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1/responses","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "without a /v1 or /responses suffix",
-		},
-		{
-			name:    "url not loopback",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"https://api.example.com","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "must be loopback",
-		},
-		{
-			name:    "url with userinfo",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://u:p@127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10`),
-			wantErr: "must not carry userinfo",
-		},
-		{
-			name:    "double-prefixed api key",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"Bearer Bearer hex","model":"m","timeout_sec":10`),
-			wantErr: "double-prefixed",
-		},
-		{
-			name:    "empty api key",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"  ","model":"m","timeout_sec":10`),
-			wantErr: "api_key is empty",
-		},
-		{
-			name:    "malformed api key",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"hex token with spaces","model":"m","timeout_sec":10`),
-			wantErr: "api_key is malformed",
-		},
-		{
-			name:    "missing model",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","timeout_sec":10`),
-			wantErr: "requires the captured model",
-		},
-		{
-			name:    "missing timeout",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m"`),
-			wantErr: "positive timeout_sec",
-		},
-		{
-			name:    "extra_body stream",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10,"extra_body":{"stream":true}`),
-			wantErr: "is not allowed",
-		},
-		{
-			name:    "extra_body previous_response_id",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10,"extra_body":{"previous_response_id":"x"}`),
-			wantErr: "is not allowed",
-		},
-		{
-			name:    "extra_body service_tier not default",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10,"extra_body":{"service_tier":"flex"}`),
-			wantErr: `must be "default"`,
-		},
-		{
-			name:    "extra_body unknown reasoning key",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10,"extra_body":{"reasoning":{"effort":"high","summary":"auto"}}`),
-			wantErr: "is not allowed",
-		},
-		{
-			name:    "extra_body unknown effort",
-			cfg:     withEntry(`"protocol":"openai-responses","url":"http://127.0.0.1:1","api_key":"k","model":"m","timeout_sec":10,"extra_body":{"reasoning":{"effort":"ultra"}}`),
-			wantErr: "not an allowlisted model effort",
-		},
-		{
-			name:    "inherited endpoint override",
-			cfg:     validManagedConfig,
-			env:     map[string]string{"OCR_LLM_URL": "https://evil.example.com"},
-			wantErr: "rejects inherited endpoint/header override",
-		},
-		{
-			name:    "inherited token override",
-			cfg:     validManagedConfig,
-			env:     map[string]string{"OCR_LLM_TOKEN": "sk-leak"},
-			wantErr: "rejects inherited endpoint/header override",
-		},
+		{"api_key_cmd", func(e *managedProviderEntry) { e.APIKeyCmd = "fixture-command" }, "managed mode rejects api_key_cmd"},
+		{"auth_header override", func(e *managedProviderEntry) { e.AuthHeader = "X-Api-Key" }, "managed mode rejects auth_header overrides"},
+		{"extra_headers", func(e *managedProviderEntry) { e.ExtraHeaders = map[string]string{"X-Trace": "1"} }, "managed mode rejects extra_headers overrides"},
+		{"retry_codes", func(e *managedProviderEntry) { e.RetryCodes = []int{500} }, "managed mode rejects retry_codes; retry count is set by typed mode"},
+		{"ambient aws auth", func(e *managedProviderEntry) { e.AWSProfile = "fixture" }, "managed mode rejects ambient auth configuration (aws_profile/aws_region)"},
+		{"wrong protocol", func(e *managedProviderEntry) { e.Protocol = "openai-chat-completions" }, `managed mode requires protocol "openai-responses" or "anthropic", got "openai-chat-completions"`},
+		{"url carries /v1", func(e *managedProviderEntry) { e.URL += "/v1" }, "managed mode: url must be the bare base URL without a /v1 or /responses suffix"},
+		{"url carries /responses", func(e *managedProviderEntry) { e.URL += "/responses" }, "managed mode: url must be the bare base URL without a /v1 or /responses suffix"},
+		{"url not loopback", func(e *managedProviderEntry) { e.URL = "https://api.example.com" }, `managed mode: url host "api.example.com" must be loopback`},
+		{"url with userinfo", func(e *managedProviderEntry) { e.URL = "http://u:p@127.0.0.1:8787" }, "managed mode: url must not carry userinfo"},
+		{"double-prefixed api key", func(e *managedProviderEntry) { e.APIKey = "Bearer Bearer hex" }, managedDoublePrefixDiagnostic},
+		{"empty api key", func(e *managedProviderEntry) { e.APIKey = "  " }, "managed mode: api_key is empty"},
+		{"malformed api key", func(e *managedProviderEntry) { e.APIKey = "hex token with spaces" }, "managed mode: api_key is malformed"},
+		{"missing model", func(e *managedProviderEntry) { e.Model = "" }, "managed mode requires the captured model in custom_providers.reviewrouter.model"},
+		{"missing timeout", func(e *managedProviderEntry) { e.TimeoutSec = 0 }, "managed mode requires a positive timeout_sec per-request cap"},
+		{"extra_body stream", func(e *managedProviderEntry) { e.ExtraBody["stream"] = true }, `managed mode: extra_body key "stream" is not allowed (only service_tier and reasoning)`},
+		{"extra_body previous_response_id", func(e *managedProviderEntry) { e.ExtraBody["previous_response_id"] = "fixture" }, `managed mode: extra_body key "previous_response_id" is not allowed (only service_tier and reasoning)`},
+		{"extra_body service_tier not default", func(e *managedProviderEntry) { e.ExtraBody["service_tier"] = "flex" }, `managed mode: extra_body.service_tier must be "default"`},
+		{"extra_body unknown reasoning key", func(e *managedProviderEntry) { e.ExtraBody["reasoning"].(map[string]any)["summary"] = "auto" }, `managed mode: extra_body.reasoning key "summary" is not allowed (only effort)`},
+		{"extra_body unknown effort", func(e *managedProviderEntry) { e.ExtraBody["reasoning"].(map[string]any)["effort"] = "ultra" }, `managed mode: extra_body.reasoning.effort "ultra" is not an allowlisted model effort`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range managedEnvRejects {
-				t.Setenv(name, "")
-			}
-			for k, v := range tc.env {
-				t.Setenv(k, v)
-			}
-			_, err := ResolveManagedEndpoint(writeManagedConfig(t, tc.cfg), ResolveOptions{
-				Provider: ManagedProviderName,
-				Context:  t.Context(),
-				Managed:  true,
-			})
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("error = %v, want containing %q", err, tc.wantErr)
-			}
+			entry := managedFixtureEntry()
+			tc.change(&entry)
+			ep, err := resolveManagedEntry(entry, managedFixtureOptions(t))
+			requireManagedRejection(t, ep, err, tc.want)
 		})
 	}
 }
 
-// TestResolveManagedEndpointCLIAndPerms covers the remaining contract edges:
-// the explicit provider requirement, the --model cross-check and the private
-// config file mode (plan §5.1).
-func TestResolveManagedEndpointCLIAndPerms(t *testing.T) {
-	for _, name := range managedEnvRejects {
-		t.Setenv(name, "")
+func TestManagedTokenNormalization(t *testing.T) {
+	for _, input := range []string{"fixture", "Bearer fixture", "  Bearer fixture  "} {
+		if got, err := managedToken(input); err != nil || got != "fixture" {
+			t.Errorf("managedToken(%q) = %q, %v; want fixture, nil", input, got, err)
+		}
 	}
-	cfgPath := writeManagedConfig(t, validManagedConfig)
+	got, err := managedToken("Bearer Bearer fixture")
+	if got != "" || !managedDiagnosticMatches(err, managedDoublePrefixDiagnostic) {
+		t.Fatalf("double prefix: token = %q, diagnostic = %v", got, err)
+	}
+}
 
-	if _, err := ResolveManagedEndpoint(cfgPath, ResolveOptions{Provider: "openai", Model: "admitted-model", Context: t.Context(), Managed: true}); err == nil ||
-		!strings.Contains(err.Error(), "requires explicit --provider") {
-		t.Fatalf("provider check: %v", err)
+func TestManagedDoublePrefixAssertionControl(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "double-prefixed", "config.json")
+	privacyErr := errors.New(managedPrivacyDiagnostic(path, 0o666))
+	if managedDiagnosticMatches(privacyErr, managedDoublePrefixDiagnostic) {
+		t.Fatal("token assertion accepted a privacy error containing the token text in its path")
 	}
-	if _, err := ResolveManagedEndpoint(cfgPath, ResolveOptions{Provider: ManagedProviderName, Model: "other-model", Context: t.Context(), Managed: true}); err == nil ||
-		!strings.Contains(err.Error(), "does not match the captured model") {
-		t.Fatalf("model check: %v", err)
-	}
-	if _, err := ResolveManagedEndpoint(cfgPath, ResolveOptions{Provider: ManagedProviderName, Model: "admitted-model", Context: t.Context(), Managed: true}); err != nil {
-		t.Fatalf("matching model rejected: %v", err)
-	}
+}
 
-	if err := os.Chmod(cfgPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ResolveManagedEndpoint(cfgPath, ResolveOptions{Provider: ManagedProviderName, Context: t.Context(), Managed: true}); err == nil ||
-		!strings.Contains(err.Error(), "private config file") {
-		t.Fatalf("perm check: %v", err)
+func TestManagedProviderMismatch(t *testing.T) {
+	clearManagedFixtureEnv(t)
+	opts := managedFixtureOptions(t)
+	opts.Provider = "openai"
+	ep, err := ResolveManagedEndpoint(filepath.Join(t.TempDir(), "absent.json"), opts)
+	requireManagedRejection(t, ep, err, "managed mode requires explicit --provider reviewrouter")
+}
+
+func TestManagedCLIModel(t *testing.T) {
+	t.Run("mismatch", func(t *testing.T) {
+		opts := managedFixtureOptions(t)
+		opts.Model = "other-model"
+		ep, err := resolveManagedEntry(managedFixtureEntry(), opts)
+		requireManagedRejection(t, ep, err, `managed mode: --model "other-model" does not match the captured model "admitted-model"`)
+	})
+	t.Run("match", func(t *testing.T) {
+		opts := managedFixtureOptions(t)
+		opts.Model = "admitted-model"
+		ep, err := resolveManagedEntry(managedFixtureEntry(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertManagedResponsesEndpoint(t, ep)
+	})
+}
+
+func TestManagedInheritedOverrides(t *testing.T) {
+	for _, tc := range []struct{ name, key, value string }{
+		{"inherited endpoint override", "OCR_LLM_URL", "http://127.0.0.1:1"},
+		{"inherited token override", "OCR_LLM_TOKEN", "fixture-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearManagedFixtureEnv(t)
+			t.Setenv(tc.key, tc.value)
+			ep, err := ResolveManagedEndpoint(filepath.Join(t.TempDir(), "absent.json"), managedFixtureOptions(t))
+			requireManagedRejection(t, ep, err, fmt.Sprintf("managed mode rejects inherited endpoint/header override: %s must not be set", tc.key))
+		})
 	}
 }

@@ -1,0 +1,7 @@
+# R7D Managed Mode validation evidence
+
+See the [final closure record](final-closure-record.md), [phase history](phase-history.md), [historical run configuration and receipts](reproduction.md), and [independent closeout](independent-closeout.md). These are public derivatives; machine paths, private authorizations, and raw environment artifacts are not included. `SHA256SUMS` is relative to the repository root and covers this evidence and the four accompanying Go tests; verify with `sha256sum -c docs/r7d-managed-validation/SHA256SUMS` from that root.
+
+R7D qualifies the targeted OpenCodeReview Linux/amd64 Managed Mode configuration and endpoint-admission path. This includes the POSIX privacy gate and synthetic Responses and Anthropic endpoint cases. It supports Linux/amd64 as the initial configuration target for ordinary OpenCodeReview Arm A preparation in TV-R83. The evidence does not establish an ordinary end-to-end OCR run, either per-snapshot Arm A baseline, the Task Verification semantic backend or its provider integration, a completed two-arm comparison, or production readiness. Under the Linux-only study decision, Windows admission is out of scope.
+
+The recorded tests ran against a historical working tree, not the publication base. The tests in this branch preserve the W3D-R1 file bytes, but the publication base uses Go 1.26.12; the recorded run used Go 1.26.11. The historical results do not qualify this branch as run. No production resolver files are changed by this publication.
